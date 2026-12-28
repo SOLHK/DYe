@@ -210,8 +210,7 @@ void DKSmartFeedEvaluatePresentation(UIViewController *vc, BOOL allowAutoSkip) {
 
     id model = DKFilterObject(vc, @selector(model));
     NSString *awemeID = DKVideoQualityAwemeID(model);
-    DKFeedPagingUpdateActiveContext(vc, model);
-    DKSmartFeedScene scene = DKFeedPagingSceneForController(vc, model);
+    DKSmartFeedScene scene = DKFeedPagingUpdateActiveContext(vc, model);
 
     DKSmartFeedFilterEngine *engine = [DKSmartFeedFilterEngine shared];
     if (!engine.isEnabled) {

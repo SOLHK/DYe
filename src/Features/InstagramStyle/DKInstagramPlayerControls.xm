@@ -19,6 +19,7 @@
 #import "DKAwemeMedia.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
+#import "DKFeedPagingArbiter.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTopBarAlpha.h"
 #import "DKPlaybackClean.h"
@@ -1097,6 +1098,15 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 - (void)setIsPausedByUserClick:(BOOL)paused {
     DKInsHoldPauseIconOnMerge(self);
     %orig;
+    // 仅真实手动暂停撤销本作品的自动翻页，离屏、弹窗、其他作品和过滤跳过互不影响。
+    if (paused && self.viewIfLoaded.window) {
+        NSString *work = DKVideoQualityAwemeID(self.model);
+        if (work.length) {
+            [[DKFeedPagingArbiter shared] cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                                        awemeID:work reason:DKFeedPagingStopReasonUserCancelled
+                                          resetConsecutiveSkips:NO];
+        }
+    }
     DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
@@ -1159,6 +1169,7 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (BOOL)play {
+    if (DKInstagramHomeCoversPlayer(self)) return NO;
     DKInsEnforceMuteOnPlayerChain(self);
     BOOL r = %orig;
     DKInsEnforceMuteOnPlayerChain(self);

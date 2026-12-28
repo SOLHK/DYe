@@ -283,10 +283,17 @@ static inline void DKRefreshRateRingResetClock(DKRefreshRateRing *ring) {
     ring->lastTimestamp = 0.0;
 }
 
+static inline int DKRefreshRateIsHitch(double ms, int expectedFPS) {
+    return expectedFPS > 0 && ms > (1000.0 / (double)expectedFPS) * 1.5 + 1.0;
+}
+
 static inline void DKRefreshRateRingRecord(DKRefreshRateRing *ring, double timestamp, int expectedFPS) {
     if (!ring || !isfinite(timestamp) || timestamp <= 0.0) return;
     ring->totalCallbacks++;
-    if (ring->lastTimestamp <= 0.0 || timestamp <= ring->lastTimestamp) {
+    // Concurrent UI clients can report the same VSync or deliver an older one late.
+    // Count callbacks without rewinding the clock shared by those clients.
+    if (timestamp <= ring->lastTimestamp) return;
+    if (ring->lastTimestamp <= 0.0) {
         ring->lastTimestamp = timestamp;
         return;
     }
@@ -301,7 +308,7 @@ static inline void DKRefreshRateRingRecord(DKRefreshRateRing *ring, double times
 
     if (expectedFPS > 0) {
         double expectedMs = 1000.0 / (double)expectedFPS;
-        if (ms > expectedMs * 1.5 + 1.0) ring->hitchCount++;
+        if (DKRefreshRateIsHitch(ms, expectedFPS)) ring->hitchCount++;
         if (ms > expectedMs * 2.5 + 2.0) ring->severeHitchCount++;
     }
 }

@@ -306,31 +306,36 @@ static BOOL DKGlassNeedsAppearance(UIVisualEffectView *glass, BOOL clear, UIUser
 }
 
 // 外观切换只改 overrideUserInterfaceStyle；只有 Regular/Clear 档位或 tint 真的变了才重建 effect。
-static void DKApplyGlassStyle(UIUserInterfaceStyle style, BOOL animated) API_AVAILABLE(ios(26.0)) {
+static void DKApplyGlassStyle(UIUserInterfaceStyle style, BOOL refreshHeader) API_AVAILABLE(ios(26.0)) {
     if (style == UIUserInterfaceStyleUnspecified) return;
     style = DKCommentResolvedStyle(style);
+    BOOL styleChanged = style != gGlassStyle;
     gGlassStyle = style;
 
     BOOL clear = DKCommentGlassUsesClearMaterial();
     NSArray<UIVisualEffectView *> *carriers = gGlassCarriers.allObjects;
     UIUserInterfaceStyle override = DKGlassOverrideStyle(clear, style);
 
-    NSMutableArray<UIVisualEffectView *> *restyle = [NSMutableArray array];
+    NSMutableArray<UIVisualEffectView *> *restyle = nil;
     for (UIVisualEffectView *glass in carriers) {
         if (glass.overrideUserInterfaceStyle != override) {
             glass.overrideUserInterfaceStyle = override;
         }
-        if (glass.effect && DKGlassNeedsAppearance(glass, clear, style)) [restyle addObject:glass];
+        if (glass.effect && DKGlassNeedsAppearance(glass, clear, style)) {
+            if (!restyle) restyle = [NSMutableArray array];
+            [restyle addObject:glass];
+        }
     }
     if (restyle.count > 0) {
-        DKRunGlassAnimation(nil, animated, ^{
+        DKRunGlassAnimation(nil, YES, ^{
             for (UIVisualEffectView *glass in restyle) {
                 DKInstallGlassEffect(glass, DKMakeCommentGlassEffect(clear, style), clear);
             }
         });
     }
     DKSyncCommentDarkInkForActivePanel();
-    DKInstagramAuthorOverlayRefresh();
+    // 拖动和键盘伸缩由评论控制器自身布局回调跟随，不能在每次布局重绑整个视频流的作者卡。
+    if (refreshHeader || styleChanged) DKInstagramCommentAppearanceRefresh();
 }
 
 // 挂在场景上监听，系统一切深浅色即刻改；否则只能等抖音下次布局。
@@ -994,10 +999,6 @@ static BOOL DKClearSlotColorWithMode(UIView *slot, BOOL allowTranslucent) {
     slot.backgroundColor = UIColor.clearColor;
     gEverAttached = YES;
     return YES;
-}
-
-static BOOL DKClearSlotColor(UIView *slot) {
-    return DKClearSlotColorWithMode(slot, NO);
 }
 
 // 铺满槽位的不透明容器会盖住垫在最底层的玻璃。只动满幅容器，不动文字/按钮/图片。
@@ -2307,7 +2308,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
 
     // 几何就位后统一更新已存在的材质，再让新玻璃从 nil → effect materialize。
     if (panelGlass) {
-        DKApplyGlassStyle(style, YES);
+        DKApplyGlassStyle(style, !panelGlassAlreadyMounted);
         DKMaterializeGlass(panelGlass, controller);
         if (DKViewIsVisible(inputContainer)) {
             DKMaterializeSlotGlass(inputContainer, controller);
@@ -2875,7 +2876,6 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
                 }
                 DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
                 DKCommentGlassRefreshActiveController();
-                DKSyncCommentDarkInkForActivePanel();
                 [DKCommentActiveDetailEditContainer() setNeedsLayout];
             }
         }];

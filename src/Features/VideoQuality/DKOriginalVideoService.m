@@ -61,6 +61,22 @@
 @property (nonatomic, strong) NSMutableArray<NSString *> *completeFileProbeOrder;
 @end
 
+// The resolver queue owns the probe cache. Evict just the earliest expiry so
+// crossing the limit cannot force every recently verified URL to be probed again.
+static void DKMakeRoomForProbe(NSMutableDictionary<NSString *, NSDictionary *> *cache, NSString *url) {
+    if (cache.count < 64 || cache[url]) return;
+    NSString *oldest = nil;
+    NSTimeInterval earliest = 0;
+    for (NSString *key in cache) {
+        NSTimeInterval expiry = [cache[key][@"expires"] doubleValue];
+        if (!oldest || expiry < earliest) {
+            earliest = expiry;
+            oldest = key;
+        }
+    }
+    [cache removeObjectForKey:oldest];
+}
+
 @implementation DKOriginalVideoService
 + (instancetype)shared {
     static DKOriginalVideoService *service; static dispatch_once_t once;
@@ -189,7 +205,7 @@
                 DKVideoQualityProfile *currentProfile = validGeneration ? profile : nil;
                 NSString *currentReason = validGeneration ? reason : @"probe_invalidated";
                 if (currentProfile.measured) {
-                    if (self.probeCache.count >= 64) [self.probeCache removeAllObjects];
+                    DKMakeRoomForProbe(self.probeCache, url);
                     self.probeCache[url] = @{@"profile": [currentProfile copy], @"expires": @(NSDate.date.timeIntervalSince1970 + 45)};
                 }
                 NSArray *callbacks = flight.observers.allValues; [flight.observers removeAllObjects];
@@ -226,15 +242,17 @@
     } copy];
     __weak typeof(self) weakSelf = self;
     [consumer setCancellationHandler:^{
-        dispatch_async(weakSelf.queue, ^{
-            DKOriginalProbeFlight *current = weakSelf.probeFlights[url];
+        DKOriginalVideoService *service = weakSelf;
+        if (!service) return;
+        dispatch_async(service.queue, ^{
+            DKOriginalProbeFlight *current = service.probeFlights[url];
             if (current != flight) return;
             [current.observers removeObjectForKey:identifier];
             if (!current.observers.count) {
-                [current.underlying cancel]; [weakSelf.probeFlights removeObjectForKey:url];
-                [weakSelf.pendingProbes removeObject:current];
-                if (current.started && weakSelf.activeProbes) weakSelf.activeProbes--;
-                [weakSelf drainProbes];
+                [current.underlying cancel]; [service.probeFlights removeObjectForKey:url];
+                [service.pendingProbes removeObject:current];
+                if (current.started && service.activeProbes) service.activeProbes--;
+                [service drainProbes];
             }
         });
     }];

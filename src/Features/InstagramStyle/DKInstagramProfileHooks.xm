@@ -1886,10 +1886,6 @@ static CGFloat DKInsEstimateProfileHeaderHeightForUser(id user, BOOL isSelf, CGF
     return ceil(y);
 }
 
-static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFloat width) {
-    return DKInsEstimateProfileHeaderHeightForUser(DKInsProfUserForVC(ownerVC), DKInsProfVCIsSelf(ownerVC), width);
-}
-
 static void DKInsSyncProfileOwnerNavigation(UIViewController *owner);
 
 // 页头随列表滚动，其局部安全区会在下拉时缩小。导航栏和宿主测高共用窗口坐标。
@@ -4037,11 +4033,13 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
 %group DKInsProfileSocialStatHooks
 %hook AWEProfileSocialStatisticViewV2
 
-- (void)applyCountTexts:(id)texts {
-    %orig;
-    if (!DKInstagramProfileUIActive()) return;
-    AWEProfileHeaderContainerViewController *hdr = DKInsProfEnclosingHeaderContainerVC(self);
-    if (hdr) DKInsProfHandleHeaderUserUpdated(hdr);
+- (BOOL)applyCountTexts:(id)texts {
+    BOOL applied = %orig;
+    if (DKInstagramProfileUIActive()) {
+        AWEProfileHeaderContainerViewController *hdr = DKInsProfEnclosingHeaderContainerVC(self);
+        if (hdr) DKInsProfHandleHeaderUserUpdated(hdr);
+    }
+    return applied;
 }
 
 - (void)setupWithItems:(id)items style:(long long)style initialCountTexts:(id)texts skipCountTextRefreshOnReuse:(BOOL)skip {

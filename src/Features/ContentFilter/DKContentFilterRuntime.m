@@ -38,16 +38,26 @@ BOOL DKFilterOwnMethod(Class cls, SEL selector) {
     return found;
 }
 
+// 高频 getter 只需校验隐含参数个数与返回类型。直接读当前方法，不缓存可被替换的 IMP。
+static char DKFilterGetterType(id object, SEL selector) {
+    Method method = object ? class_getInstanceMethod(object_getClass(object), selector) : NULL;
+    if (!method || method_getNumberOfArguments(method) != 2) return 0;
+    return *DKFilterUnqualified(method_getTypeEncoding(method));
+}
+
 id DKFilterObject(id object, SEL selector) {
-    if (!object || !DKFilterMethod(object_getClass(object), selector, "@", @[])) return nil;
+    if (DKFilterGetterType(object, selector) != '@') return nil;
     @try { return ((id (*)(id, SEL))objc_msgSend)(object, selector); }
     @catch (__unused NSException *exception) { return nil; }
 }
 
 BOOL DKFilterBool(id object, SEL selector) {
-    Class cls = object ? object_getClass(object) : Nil;
-    if (!DKFilterMethod(cls, selector, "B", @[]) && !DKFilterMethod(cls, selector, "c", @[])) return NO;
-    @try { return ((BOOL (*)(id, SEL))objc_msgSend)(object, selector); }
+    char type = DKFilterGetterType(object, selector);
+    if (type != 'B' && type != 'c') return NO;
+    @try {
+        if (type == 'c') return ((signed char (*)(id, SEL))objc_msgSend)(object, selector) != 0;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
+    }
     @catch (__unused NSException *exception) { return NO; }
 }
 

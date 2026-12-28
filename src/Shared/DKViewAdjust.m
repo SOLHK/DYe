@@ -51,6 +51,7 @@ static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appl
     factor = MIN(1.0, MAX(0.0, factor));
 
     NSNumber *applied = objc_getAssociatedObject(view, appliedKey);
+    if (!applied && factor >= 0.9999) return;
     NSNumber *base = objc_getAssociatedObject(view, baseKey);
     CGFloat current = view.alpha;
     CGFloat original = DKAdjustReadAlpha(current, applied, base);
@@ -81,7 +82,8 @@ void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat fa
 
     NSMutableDictionary<NSString *, NSNumber *> *owners = objc_getAssociatedObject(view, &kDKAdjustPresentationOwnersKey);
     if (factor >= 0.9999) {
-        if (owners) {
+        if (!owners) return;
+        if (owners[ownerKey]) {
             [owners removeObjectForKey:ownerKey];
             if (!owners.count) {
                 objc_setAssociatedObject(view, &kDKAdjustPresentationOwnersKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -132,7 +134,7 @@ void DKAdjustHoldLeafHidden(UIView *view, BOOL hold) {
 }
 
 void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed) {
-    if (!view) return;
+    if (!view || DKAdjustIsSmartCollapsed(view) == collapsed) return;
     objc_setAssociatedObject(view, &kDKAdjustSmartCollapsedKey,
                              collapsed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

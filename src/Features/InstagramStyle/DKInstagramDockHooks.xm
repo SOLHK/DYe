@@ -1411,20 +1411,6 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     return YES;
 }
 
-void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
-                                         CGFloat windowX, NSTimeInterval timestamp) {
-    if (!gInsDockFollowing || gInsDockNativeCover || !gInsDockView.window
-        || gInsDockView.hidden || !gInsDockView.visibleTabMask) return;
-    double gx = 0.5, gy = 0.5;
-    DKInsComputeGripInDock(CGPointMake(windowX, CGRectGetMidY(gInsDockView.window.bounds)), &gx, &gy);
-    if (gInsSiriaiFadingLine && DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai()) {
-        DKInsDockCancelSiriaiLineFade();
-        gInsSiriaiFadeSession++;
-    }
-    DKDockMotionInput2D(&gInsDockMotion, target, 0.0, translationY, 0.0, velocityY, gx, gy, timestamp);
-    DKInsDockStartDisplayLink();
-}
-
 void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                            CGFloat velocityX, CGFloat velocityY,
                                            CGPoint windowPoint, NSTimeInterval timestamp) {

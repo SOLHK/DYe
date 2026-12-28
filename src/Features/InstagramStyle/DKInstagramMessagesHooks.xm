@@ -955,9 +955,9 @@ static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
     }
 }
 
-static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark);
+static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark, BOOL tableLayout = NO);
 
-static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
+static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table, BOOL layout = NO) {
     if (!table) return;
     if (!gDKInsMsgTables) gDKInsMsgTables = [NSHashTable weakObjectsHashTable];
     [gDKInsMsgTables addObject:table];
@@ -984,7 +984,7 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
         UIColor *background = DKInsPageBackground(dark);
         if (![table.backgroundColor isEqual:background]) table.backgroundColor = background;
         DKInsMsgSyncAncestorContainerBackgrounds(table.backgroundView ?: table.superview, YES);
-        table.separatorStyle = UITableViewCellSeparatorStyleNone;
+        if (table.separatorStyle != UITableViewCellSeparatorStyleNone) table.separatorStyle = UITableViewCellSeparatorStyleNone;
 
         BOOL bothHeaderItemsHidden = DKPrefBool(DKKeyInsMessagesHideSectionTitle)
             && DKPrefBool(DKKeyInsMessagesHideStrangerEntry);
@@ -1029,7 +1029,7 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
             }
         }
     }
-    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, themeActive, dark);
+    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, themeActive, dark, layout);
 }
 
 static NSHashTable<UIViewController *> *gDKInsMessageRoots;
@@ -1108,7 +1108,7 @@ void DKInstagramMessagesRefresh(void) {
         || objc_getAssociatedObject(self, &kDKInsMsgViewportKey)
         || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)
         || objc_getAssociatedObject(self, &kDKInsMsgTableSavedBgKey)) {
-        DKInsSyncMessagesTable(self);
+        DKInsSyncMessagesTable(self, YES);
     }
 }
 
@@ -1565,6 +1565,7 @@ static void DKInsMsgSyncAsyncDrawableView(UIView *view, BOOL active, BOOL dark) 
                 [CATransaction commit];
                 gDKInsMsgWritingContents = NO;
             }
+            objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -1895,9 +1896,10 @@ static void DKInsMsgCollectRowSurfaces(UIView *root, CGSize size, NSMutableArray
     }
 }
 
-static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark) {
+static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark, BOOL tableLayout) {
     DKInsSyncNativeSystemThemeWithOptions(cell, active, NO);
-    if (!active && !objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey)) return;
+    NSNumber *previousMode = objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey);
+    if (!active && !previousMode) return;
     UIView *content = cell.contentView;
     NSMutableArray<UIView *> *surfaces = [NSMutableArray arrayWithObjects:cell, content, nil];
     if (cell.backgroundView) [surfaces addObject:cell.backgroundView];
@@ -1915,7 +1917,6 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
     BOOL nativeDark = dark && (!insActive || DKInsUsesNativeDarkPalette());
     UIColor *pageBg = DKMessagesEffectivePageBackground(dark);
     UIColor *selectedDarkBg = insActive ? DKInsDarkControlColor() : DKInsRGBColor(0x26262A);
-    BOOL styled = NO;
     for (UIView *view in surfaces) {
         UIColor *current = view.backgroundColor;
         UIColor *previous = objc_getAssociatedObject(view, &kDKInsMsgAppliedRowBgKey);
@@ -1969,7 +1970,6 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
             objc_setAssociatedObject(view, &kDKInsMsgFillAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (target) {
-            styled = YES;
             if (![current isEqual:target]) {
                 objc_setAssociatedObject(view, &kDKInsMsgRowBgKey, native ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(view, &kDKInsMsgAppliedRowBgKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1981,9 +1981,15 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
             objc_setAssociatedObject(view, &kDKInsMsgAppliedRowBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    DKInsMsgSyncSubtreeContentColors(content, active, dark, 0);
-    if (active) styled = YES;
-    objc_setAssociatedObject(cell, &kDKInsMsgRowStyledKey, styled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 滚动仍逐行校正宿主重写的置顶底板。普通会话内容由 cell 自身的布局、绑定、
+    // 复用、异步绘制和主题回调更新，无需在 table 的每一帧重复遍历整个文字子树。
+    NSInteger mode = active ? ((dark ? 2 : 1) | (insActive ? 4 : 0) | (nativeDark ? 8 : 0)) : 0;
+    if (!tableLayout || previousMode.integerValue != mode || ![cell isKindOfClass:%c(AWEIMChatListCommonCell)]) {
+        DKInsMsgSyncSubtreeContentColors(content, active, dark, 0);
+    }
+    if (previousMode.integerValue != mode) {
+        objc_setAssociatedObject(cell, &kDKInsMsgRowStyledKey, active ? @(mode) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 // 只处理二级页实际拥有的中性底板。复用时以最近一次原生赋色为准。
@@ -2194,31 +2200,33 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
         id del = self.delegate;
         if (del && [del isKindOfClass:sDKInsMsgAsyncDrawableCls]) {
             UIView *view = (UIView *)del;
-            if (!contents) {
+            id applied = objc_getAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey);
+            id saved = objc_getAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey);
+            if (applied && contents == applied && saved) contents = saved;
+            if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID() && DKMessagesThemeActive()) {
+                UITableViewCell *cell = DKInsMsgEnclosingChatCell(view);
+                if (cell) {
+                    BOOL dark = DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark;
+                    BOOL insActive = DKInstagramMessagesUIActive();
+                    NSInteger mode = (dark ? 2 : 1) | (insActive ? 4 : 0);
+                    NSNumber *previous = objc_getAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey);
+                    if (applied && contents == saved && previous.integerValue == mode) {
+                        %orig(applied);
+                        return;
+                    }
+                    CGImageRef mapped = DKInsMsgCreateMappedAsyncCGImage((__bridge CGImageRef)contents, dark, insActive);
+                    id targetObj = mapped ? (__bridge_transfer id)mapped : contents;
+                    objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, targetObj, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    %orig(targetObj);
+                    return;
+                }
+            }
+            if (saved || applied) {
                 objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                %orig(nil);
-                return;
-            }
-            if (CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
-                objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                if (DKMessagesThemeActive()) {
-                    UITableViewCell *cell = DKInsMsgEnclosingChatCell(view);
-                    if (cell) {
-                        BOOL dark = DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark;
-                        BOOL insActive = DKInstagramMessagesUIActive();
-                        NSInteger mode = (dark ? 2 : 1) | (insActive ? 4 : 0);
-                        CGImageRef mapped = DKInsMsgCreateMappedAsyncCGImage((__bridge CGImageRef)contents, dark, insActive);
-                        id targetObj = mapped ? (__bridge_transfer id)mapped : contents;
-                        objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, targetObj, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        %orig(targetObj);
-                        return;
-                    }
-                }
             }
         }
     }

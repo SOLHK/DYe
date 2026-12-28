@@ -54,9 +54,14 @@ static BOOL DKListenIsRightEdge(NSLayoutAttribute attribute) {
 
 // centerLine 是进度条中线相对进度视图顶部的目标位置；on 为 NO 时写回原生约束。
 static void DKListenProgressLayout(AWEListenFeedSideLabelProgressViewV2 *progress, BOOL on, CGFloat centerLine) {
+    NSArray<NSLayoutConstraint *> *constraints = progress.constraints;
+    if (!on) {
+        for (NSLayoutConstraint *constraint in constraints) DKListenSetConstant(constraint, nil);
+        return;
+    }
     // 滑条让出“时间到屏幕边的距离 + 时间宽度 + 间距”，两侧等宽，时长不变时滑条不随读数抖动。
     CGFloat leftEdge = 0.0, rightEdge = 0.0;
-    for (NSLayoutConstraint *constraint in progress.constraints) {
+    for (NSLayoutConstraint *constraint in constraints) {
         if (constraint.firstItem == progress.currentTime && DKListenIsLeftEdge(constraint.firstAttribute)) {
             leftEdge = DKListenNativeConstant(constraint);
         } else if (constraint.firstItem == progress.remainTime && DKListenIsRightEdge(constraint.firstAttribute)) {
@@ -64,7 +69,7 @@ static void DKListenProgressLayout(AWEListenFeedSideLabelProgressViewV2 *progres
         }
     }
     CGFloat timeSlot = progress.remainTime.intrinsicContentSize.width + kDKListenProgressGap;
-    for (NSLayoutConstraint *constraint in progress.constraints) {
+    for (NSLayoutConstraint *constraint in constraints) {
         id first = constraint.firstItem;
         NSLayoutAttribute attribute = constraint.firstAttribute;
         NSNumber *target = nil;
@@ -79,7 +84,7 @@ static void DKListenProgressLayout(AWEListenFeedSideLabelProgressViewV2 *progres
         } else {
             continue;
         }
-        DKListenSetConstant(constraint, on ? target : nil);
+        DKListenSetConstant(constraint, target);
     }
 }
 
@@ -151,8 +156,9 @@ static void DKListenSyncRows(DKChatGlassStore *store, DKListenHitLayer *layer, A
 
     // 长按快进提示：原生圆角底板不在栈的排列里、盖在文字上方。玻璃挂到栈的最底层贴住底板，否则会折射自己上面的文字。
     UIStackView *fast = control.fastModeStackView;
+    NSArray<UIView *> *arranged = fast.arrangedSubviews;
     for (UIView *child in fast.subviews) {
-        if ([fast.arrangedSubviews containsObject:child] || child.layer.cornerRadius <= 0.0) continue;
+        if ([child isKindOfClass:DKChatGlassView.class] || [arranged containsObject:child] || child.layer.cornerRadius <= 0.0) continue;
         [store clearBackingOfView:child];
         [store pinGlassFor:child in:fast shape:DKChatGlassShapeRounded radius:child.layer.cornerRadius interactive:NO
                constraints:^NSArray<NSLayoutConstraint *> *(UIView *glass) {
@@ -248,9 +254,10 @@ void DKListenControlGlassRefresh(void) {
 %hook AWEListenFeedSideLabelProgressViewV2
 
 - (void)updateCurrentTime:(double)current totalTime:(double)total {
-    CGFloat before = self.remainTime.intrinsicContentSize.width;
+    BOOL on = DKListenGlassOn();
+    CGFloat before = on ? self.remainTime.intrinsicContentSize.width : 0.0;
     %orig;
-    if (DKListenGlassOn() && self.remainTime.intrinsicContentSize.width != before) [self.superview setNeedsLayout];
+    if (on && self.remainTime.intrinsicContentSize.width != before) [self.superview setNeedsLayout];
 }
 
 %end

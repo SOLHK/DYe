@@ -255,8 +255,11 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
     [self dkApplyExpandedFrames:metrics];
     // 键盘/旋转改变可用高度后，重新按当前内容决定面板能否显示。
     BOOL canShow = CGRectGetHeight(metrics.resultsFrame) >= kDKSearchPanelMinHeight;
-    if (!canShow) _panelView.hidden = YES;
-    else if (_results.count > 0) {
+    if (!canShow) {
+        if (!_panelView.hidden) _panelGeneration++;
+        _panelView.hidden = YES;
+    } else if (_results.count > 0 && _panelView.hidden) {
+        _panelGeneration++;
         _panelView.hidden = NO;
         _tableView.alpha = 1.0;
     }
@@ -361,7 +364,8 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
         self->_panelView.hidden = YES;
         self->_panelView.transform = CGAffineTransformIdentity;
         self->_panelView.frame = metrics.resultsFrame;
-        self->_tableView.alpha = 1.0;
+        // 初次有结果时也从透明开始，空面板不需要先执行一次不可见的淡出。
+        self->_tableView.alpha = 0.0;
         self->_capsuleView.frame = self->_closeButton.frame;
         self->_capsuleView.hidden = NO;
         [self->_capsuleView dkSetContentAlpha:0.0];
@@ -537,10 +541,12 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
 - (void)dkTextChanged {
     if (_capsuleView.textField.markedTextRange) return;
     // 索引在第一次输入时才建，点按展开不等它。
-    if (!_index && _expanded) {
+    if (!_expanded) return;
+    NSString *query = _capsuleView.textField.text;
+    if (!_index && query.length) {
         _index = [DKSearchIndex indexForPage:self.hostPage pagePath:DKSearchPagePath(self.hostPage)];
     }
-    _results = [_index resultsForQuery:_capsuleView.textField.text] ?: @[];
+    _results = [_index resultsForQuery:query] ?: @[];
     _tableView.entries = _results;
     [self dkUpdatePanelVisibility];
 }
@@ -550,11 +556,14 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
     DKSearchMetrics metrics = [self dkMetrics];
     BOOL show = _expanded && _results.count > 0 &&
                 CGRectGetHeight(metrics.resultsFrame) >= kDKSearchPanelMinHeight;
-    NSUInteger generation = ++_panelGeneration;
-    if (show) {
-        _panelView.hidden = NO;
+    if (show && !CGRectEqualToRect(_panelView.frame, metrics.resultsFrame)) {
         _panelView.frame = metrics.resultsFrame;
     }
+    // 仅结果内容变化时不要重启未播完的淡入，也不要让旧的淡出回调隐藏新结果。
+    if (show && !_panelView.hidden && _tableView.alpha == 1.0) return;
+    if (!show && _panelView.hidden) return;
+    NSUInteger generation = ++_panelGeneration;
+    if (show) _panelView.hidden = NO;
     // 回显也始终写 alpha=1，覆盖尚未完成的空结果淡出。
     [UIView animateWithDuration:kDKSearchPanelFadeDuration delay:0.0
                        options:UIViewAnimationOptionBeginFromCurrentState animations:^{

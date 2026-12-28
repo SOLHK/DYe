@@ -164,14 +164,14 @@ static BOOL DKGIFSourceValid(CGImageSourceRef source, size_t frames) {
     return count > 0;
 }
 
-BOOL DKMediaGIFValid(NSURL *file) {
+NSData *DKMediaValidatedGIFData(NSURL *file) {
     NSData *data = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
     size_t frames = DKGIFBlockFrames(data);
-    if (!frames) return NO;
+    if (!frames) return nil;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     BOOL valid = DKGIFSourceValid(source, frames);
     if (source) CFRelease(source);
-    return valid;
+    return valid ? data : nil;
 }
 
 @protocol DKHEIFAnimationDecoder <NSObject>
@@ -276,10 +276,9 @@ NSData *DKMediaPNGData(NSURL *file) {
 }
 
 NSData *DKMediaPhotoData(NSURL *file, DKMediaFileType type, NSString **uti) {
-    BOOL animated = DKMediaFrameCount(file) > 1;
-    if (type == DKMediaFileGIF || animated) {
+    if (type == DKMediaFileGIF || DKMediaFrameCount(file) > 1) {
         if (uti) *uti = UTTypeGIF.identifier;
-        return type == DKMediaFileGIF ? (DKMediaGIFValid(file) ? [NSData dataWithContentsOfURL:file] : nil) : DKMediaGIFData(file);
+        return type == DKMediaFileGIF ? DKMediaValidatedGIFData(file) : DKMediaGIFData(file);
     }
     if (type == DKMediaFileWebP) {
         if (uti) *uti = UTTypePNG.identifier;
@@ -290,5 +289,5 @@ NSData *DKMediaPhotoData(NSURL *file, DKMediaFileType type, NSString **uti) {
         else if (type == DKMediaFilePNG) *uti = UTTypePNG.identifier;
         else *uti = UTTypeHEIC.identifier;
     }
-    return [NSData dataWithContentsOfURL:file];
+    return [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
 }

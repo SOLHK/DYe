@@ -319,17 +319,30 @@ static NSArray<NSString *> *DKCleanKeywords(NSArray *raw) {
 
 - (BOOL)pruneLockedWithNow:(NSTimeInterval)now {
     BOOL changed = NO;
-    if (_retentionDays > 0) {
-        NSTimeInterval cutoff = now - (NSTimeInterval)_retentionDays * 86400.0;
-        NSArray<NSString *> *keys = _records.allKeys;
-        for (NSString *key in keys) {
-            if (_records[key].doubleValue < cutoff) {
-                [_records removeObjectForKey:key];
-                changed = YES;
-            }
+    NSUInteger cap = MAX((NSUInteger)100, MIN((NSUInteger)10000, _capacity));
+    if (_retentionDays <= 0 && _records.count <= cap) return NO;
+    NSTimeInterval cutoff = now - (NSTimeInterval)_retentionDays * 86400.0;
+    NSMutableArray *expired = nil;
+    NSString *oldest = nil;
+    double earliest = 0;
+    for (NSString *key in _records) {
+        double time = _records[key].doubleValue;
+        if (_retentionDays > 0 && time < cutoff) {
+            if (!expired) expired = [NSMutableArray array];
+            [expired addObject:key];
+        } else if (!oldest || time < earliest) {
+            oldest = key;
+            earliest = time;
         }
     }
-    NSUInteger cap = MAX((NSUInteger)100, MIN((NSUInteger)10000, _capacity));
+    if (expired) {
+        [_records removeObjectsForKeys:expired];
+        changed = YES;
+    }
+    if (_records.count == cap + 1) {
+        [_records removeObjectForKey:oldest];
+        return YES;
+    }
     if (_records.count > cap) {
         NSArray<NSString *> *sorted = [_records keysSortedByValueUsingSelector:@selector(compare:)];
         NSUInteger drop = _records.count - cap;
@@ -715,10 +728,10 @@ static BOOL DKKeywordRuleMatchesText(DKSmartFeedKeywordRule *rule, NSString *cor
     if (!cfg.enabled || !snapshot) return decision;
 
     // 检查缓存（仅在未开启已观看过滤时直接命中；开启已看过滤时若已看记录新增也立即重算）。
-    NSString *cacheKey = snapshot.awemeID.length
+    NSString *cacheKey = !cfg.watchedEnabled && snapshot.awemeID.length
         ? [NSString stringWithFormat:@"%lu|%ld|%@", (unsigned long)cfg.version, (long)snapshot.scene, snapshot.awemeID]
         : nil;
-    if (cacheKey && !cfg.watchedEnabled) {
+    if (cacheKey) {
         os_unfair_lock_lock(&_lock);
         DKSmartFeedDecision *cached = _decisionCache[cacheKey];
         os_unfair_lock_unlock(&_lock);
@@ -892,7 +905,7 @@ static BOOL DKKeywordRuleMatchesText(DKSmartFeedKeywordRule *rule, NSString *cor
             [_diagnostics removeObjectsInRange:NSMakeRange(0, _diagnostics.count - kDKSmartFeedDiagnosticLimit)];
         }
     }
-    if (cacheKey.length) {
+    if (cacheKey.length && decision.configVersion == _configVersion) {
         if (!_decisionCache[cacheKey]) {
             [_decisionCacheOrder addObject:cacheKey];
             if (_decisionCacheOrder.count > kDKSmartFeedDecisionCacheLimit) {

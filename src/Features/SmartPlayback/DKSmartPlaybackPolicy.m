@@ -171,14 +171,21 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     if (_persistedRevision < targetRev) _persistedRevision = targetRev;
     if (_revision == _persistedRevision) {
         _dirty = NO;
-    } else if (!_persistScheduled && !_immediateScheduled) {
-        // 写盘期间又有新写入到达，补排一次串行写盘以收敛至最新 revision，旧快照绝不会覆盖新快照。
-        _immediateScheduled = YES;
-        __weak DKSmartPlaybackProgressStore *weakSelf = self;
-        dispatch_async(_persistQueue, ^{
-            [weakSelf writeLatestSnapshotOnQueue];
-        });
+    } else if (!_persistScheduled) {
+        [self enqueueWriteLocked];
     }
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)enqueueWriteLocked {
+    if (!_dirty || _immediateScheduled) return;
+    _immediateScheduled = YES;
+    dispatch_async(_persistQueue, ^{ [self writeLatestSnapshotOnQueue]; });
+}
+
+- (void)requestFlush {
+    os_unfair_lock_lock(&_lock);
+    [self enqueueWriteLocked];
     os_unfair_lock_unlock(&_lock);
 }
 
@@ -186,12 +193,7 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     _revision++;
     _dirty = YES;
     if (immediate) {
-        if (_immediateScheduled) return;
-        _immediateScheduled = YES;
-        __weak DKSmartPlaybackProgressStore *weakSelf = self;
-        dispatch_async(_persistQueue, ^{
-            [weakSelf writeLatestSnapshotOnQueue];
-        });
+        [self enqueueWriteLocked];
         return;
     }
     if (_persistScheduled || _immediateScheduled) return;
@@ -224,6 +226,17 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
 - (void)enforceCapacityLocked {
     NSUInteger cap = MAX((NSUInteger)50, MIN((NSUInteger)5000, _capacity));
     if (_records.count <= cap) return;
+    // 通常只新增一条。降容量时才需要一次性排序淘汰多条。
+    if (_records.count == cap + 1) {
+        NSString *oldest = nil;
+        double earliest = 0;
+        for (NSString *key in _records) {
+            double time = [_records[key][@"at"] doubleValue];
+            if (!oldest || time < earliest) { oldest = key; earliest = time; }
+        }
+        [_records removeObjectForKey:oldest];
+        return;
+    }
     NSArray<NSString *> *sorted = [_records keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double ta = [a[@"at"] doubleValue];
         double tb = [b[@"at"] doubleValue];

@@ -219,7 +219,14 @@ NSArray<NSDictionary *> *DKPlaybackCatalogEntries(DKPlaybackCatalogKind kind) {
 }
 
 static void DKCatalogStore(DKPlaybackCatalogKind kind) {
-    [NSUserDefaults.standardUserDefaults setObject:[gCatalogs[kind] copy] forKey:DKPlaybackCatalogStorageKey(kind)];
+    // 同一轮布局可同时发现多条新入口。索引立即更新，批量持久化同类目录的最终快照。
+    static BOOL pending[2];
+    if (pending[kind]) return;
+    pending[kind] = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pending[kind] = NO;
+        [NSUserDefaults.standardUserDefaults setObject:[gCatalogs[kind] copy] forKey:DKPlaybackCatalogStorageKey(kind)];
+    });
 }
 
 // 未登记原因只留最近的若干条，避免诊断无限增长。

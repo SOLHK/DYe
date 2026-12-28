@@ -79,11 +79,14 @@ static CFTimeInterval gDKLastShareOpenTime = 0.0;
 static UIImage *DKTransparentPlaceholderImageForSize(CGSize size) {
     CGFloat w = isfinite(size.width) && size.width >= 8.0 ? round(size.width * 2.0) * 0.5 : 36.0;
     CGFloat h = isfinite(size.height) && size.height >= 8.0 ? round(size.height * 2.0) * 0.5 : 36.0;
-    static NSMutableDictionary<NSString *, UIImage *> *cache;
+    static NSCache<NSValue *, UIImage *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
-    NSString *key = [NSString stringWithFormat:@"%.1fx%.1f", w, h];
-    UIImage *placeholder = cache[key];
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 32;
+    });
+    NSValue *key = [NSValue valueWithCGSize:CGSizeMake(w, h)];
+    UIImage *placeholder = [cache objectForKey:key];
     if (!placeholder) {
         UIGraphicsImageRendererFormat *format = UIGraphicsImageRendererFormat.preferredFormat;
         format.opaque = NO;
@@ -91,7 +94,7 @@ static UIImage *DKTransparentPlaceholderImageForSize(CGSize size) {
         placeholder = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:format]
             imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {}];
         placeholder = [placeholder imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-        if (placeholder) cache[key] = placeholder;
+        if (placeholder) [cache setObject:placeholder forKey:key];
     }
     return placeholder;
 }

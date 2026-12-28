@@ -62,6 +62,8 @@ static void DKWritePairedMovie(NSURL *video, NSURL *output, NSString *identifier
     for (AVAssetTrack *track in asset.tracks) {
         if (![track.mediaType isEqualToString:AVMediaTypeVideo] && ![track.mediaType isEqualToString:AVMediaTypeAudio]) continue;
         AVAssetReaderTrackOutput *outputTrack = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:nil];
+        // 原样交给写入器，不修改样本内容。
+        outputTrack.alwaysCopiesSampleData = NO;
         CMFormatDescriptionRef hint = (__bridge CMFormatDescriptionRef)track.formatDescriptions.firstObject;
         AVAssetWriterInput *input = [AVAssetWriterInput assetWriterInputWithMediaType:track.mediaType outputSettings:nil sourceFormatHint:hint];
         input.expectsMediaDataInRealTime = NO;

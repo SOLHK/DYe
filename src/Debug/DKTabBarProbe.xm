@@ -122,9 +122,8 @@ static UITabBarController *DKProbeTabBarController(void) {
     if (!root) return nil;
 
     NSMutableArray<UIViewController *> *queue = [NSMutableArray arrayWithObject:root];
-    while (queue.count > 0) {
-        UIViewController *vc = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+        UIViewController *vc = queue[cursor];
         if ([vc isKindOfClass:UITabBarController.class]) return (UITabBarController *)vc;
         [queue addObjectsFromArray:vc.childViewControllers];
         if (vc.presentedViewController) [queue addObject:vc.presentedViewController];
@@ -312,9 +311,8 @@ static void DKProbeAppendWindows(NSMutableString *out) {
 
         // 浮层窗口里若也有视频容器，它不在几何作用域内，frame 该保持抖音自己的值。
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
-        while (queue.count > 0) {
-            UIView *node = queue.firstObject;
-            [queue removeObjectAtIndex:0];
+        for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+            UIView *node = queue[cursor];
 
             if (playerCls && [node.nextResponder isKindOfClass:playerCls]) {
                 [out appendFormat:@"    内含播放器容器 = %@ frame=%@  父视图=%@（不在几何作用域）\n",
@@ -677,9 +675,8 @@ static void DKProbeAppendCommentZoom(NSMutableString *out) {
     UIView *hudView = nil;
     NSMutableArray<UIView *> *queue =
         [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+        UIView *node = queue[cursor];
 
         UIResponder *owner = node.nextResponder;
         if (!fullView && fullCls && [owner isKindOfClass:fullCls]) fullView = node;
@@ -784,9 +781,8 @@ static void DKProbeAppendShareInput(NSMutableString *out) {
     UIView *overlay = nil;
     UIView *toolbar = nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+        UIView *node = queue[cursor];
         if (overlayCls && !overlay && [node isKindOfClass:overlayCls]) overlay = node;
         if (toolbarCls && !toolbar && [node isKindOfClass:toolbarCls]) toolbar = node;
         if (overlay && toolbar) break;
@@ -912,9 +908,8 @@ static void DKProbeAppendFrozenMedia(NSMutableString *out) {
     Class hudCls = NSClassFromString(@"AWEPlayInteractionViewController");
     NSUInteger found = 0;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+        UIView *node = queue[cursor];
 
         if (hudCls && [node.nextResponder isKindOfClass:hudCls]) {
             [out appendFormat:@"HUD 根视图       = %@\n", DKProbeDesc(node)];
@@ -951,9 +946,8 @@ static void DKProbeAppendRichContent(NSMutableString *out) {
     NSUInteger found = 0;
     NSMutableArray<UIView *> *queue =
         [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+        UIView *node = queue[cursor];
 
         if (containerCls && [node.nextResponder isKindOfClass:containerCls]) {
             found++;
@@ -1005,9 +999,8 @@ static void DKProbeAppendFeed(NSMutableString *out) {
     Class tableCls = DKVideoFeedTableClass();
     NSMutableArray<UITableView *> *tables = [NSMutableArray array];
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:window];
-    while (pending.count > 0) {
-        UIView *node = pending.firstObject;
-        [pending removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < pending.count; cursor++) {
+        UIView *node = pending[cursor];
         if (tableCls && [node isKindOfClass:tableCls]) {
             [tables addObject:(UITableView *)node];
             continue;
@@ -1057,9 +1050,8 @@ static void DKProbeAppendFeed(NSMutableString *out) {
              CGRectIsNull(rowRect) ? @"(未绑定)" : NSStringFromCGRect(rowRect),
              NSStringFromCGRect(windowRect), pageSized ? @"是" : @"否", contentSized ? @"是" : @"否"];
             NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:cell.subviews];
-            while (queue.count > 0) {
-                UIView *node = queue.firstObject;
-                [queue removeObjectAtIndex:0];
+            for (NSUInteger cursor = 0; cursor < queue.count; cursor++) {
+                UIView *node = queue[cursor];
                 if (hudCls && [node.nextResponder isKindOfClass:hudCls]) {
                     [out appendFormat:@"    HUD %@ frame=%@\n",
                      DKProbeDesc(node), NSStringFromCGRect(node.frame)];
@@ -1081,9 +1073,8 @@ static void DKProbeAppendLivePreview(NSMutableString *out) {
     NSMutableArray<UIView *> *containers = [NSMutableArray array];
     NSMutableArray<UIView *> *pending =
         [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (pending.count > 0) {
-        UIView *node = pending.firstObject;
-        [pending removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < pending.count; cursor++) {
+        UIView *node = pending[cursor];
         if (containerCls && [node isKindOfClass:containerCls]) {
             [containers addObject:node];
             continue;

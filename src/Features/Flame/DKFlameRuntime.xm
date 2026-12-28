@@ -634,9 +634,10 @@ static void DKControlNotice(NSString *message) {
 - (void)receipt:(id)message conversation:(id)conversation response:(id)response error:(id)error sender:(id)sender {
     @try {
         NSString *account = self.account;
-        NSString *mid = DKString(DKRead(message, @"identifier"));
-        NSString *cid = DKString(conversation) ?: DKString(DKRead(conversation, @"identifier"));
-        BOOL ours = self.request && [self.request isEqual:mid];
+        // 未发起续火花且已学习格式时，普通消息回执无需访问宿主的消息与会话对象。
+        if (!self.request && (!account || self.formats[account])) return;
+        BOOL ours = self.request && [self.request isEqual:DKString(DKRead(message, @"identifier"))];
+        NSString *cid = ours ? (DKString(conversation) ?: DKString(DKRead(conversation, @"identifier"))) : nil;
         if (ours && (![self.owner isEqual:account] || ![self.cid isEqual:cid] || sender != self.pendingSender)) {
             DKIMCount(@"receipt_mismatch");
             [self stop:@"回执与账号或会话不匹配，已停止。"]; return;

@@ -154,11 +154,6 @@ static void DKMotionPlayTimed(UIView *view, NSString *key, NSArray<NSValue *> *p
     [view.layer addAnimation:animation forKey:key];
 }
 
-static void DKMotionPlay(UIView *view, NSString *key, NSArray<NSValue *> *poses,
-                         CFTimeInterval duration) {
-    DKMotionPlayTimed(view, key, poses, nil, duration);
-}
-
 // presentationLayer 已合成当前所有动画。中断时只采样一次，避免重复乘上位移和缩放。
 // 只清理本插件指定的 key，保留宿主转场与手势。
 static CATransform3D DKMotionStartPose(UIView *view, NSString *key, CATransform3D initial, NSString *otherKey = nil) {
@@ -493,10 +488,16 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         }
         if (collected.count < 2) return;
 
+        // Both native button mirrors take part. Convert once per button on touch-down.
+        NSMapTable<UIView *, NSValue *> *frames = [NSMapTable strongToStrongObjectsMapTable];
+        for (UIView *button in collected) {
+            [frames setObject:[NSValue valueWithCGRect:[button convertRect:button.bounds toView:window]] forKey:button];
+        }
         [collected sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-            CGRect ra = [a convertRect:a.bounds toView:window];
-            CGRect rb = [b convertRect:b.bounds toView:window];
-            return CGRectGetMidX(ra) < CGRectGetMidX(rb) ? NSOrderedAscending : NSOrderedDescending;
+            CGFloat ax = CGRectGetMidX([frames objectForKey:a].CGRectValue);
+            CGFloat bx = CGRectGetMidX([frames objectForKey:b].CGRectValue);
+            if (ax == bx) return NSOrderedSame;
+            return ax < bx ? NSOrderedAscending : NSOrderedDescending;
         }];
 
         // iOS 26/27 _UITabBarPlatterView renders ContentView + SelectedContentView twin _UITabButton layers
@@ -504,7 +505,7 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         NSMutableArray<NSMutableArray<UIView *> *> *grouped = [NSMutableArray arrayWithCapacity:8];
         CGFloat groupMidXSum[8] = {0};
         for (UIView *btn in collected) {
-            CGRect rb = [btn convertRect:btn.bounds toView:window];
+            CGRect rb = [frames objectForKey:btn].CGRectValue;
             CGFloat mx = CGRectGetMidX(rb);
             if (grouped.count > 0) {
                 NSUInteger lastIdx = grouped.count - 1;
@@ -524,8 +525,8 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
 
         UIView *firstRep = grouped.firstObject.firstObject;
         UIView *lastRep = grouped.lastObject.firstObject;
-        CGRect firstR = [firstRep convertRect:firstRep.bounds toView:window];
-        CGRect lastR = [lastRep convertRect:lastRep.bounds toView:window];
+        CGRect firstR = [frames objectForKey:firstRep].CGRectValue;
+        CGRect lastR = [frames objectForKey:lastRep].CGRectValue;
         CGFloat minX = CGRectGetMinX(firstR) - 10.0;
         CGFloat maxX = CGRectGetMaxX(lastR) + 10.0;
         CGFloat minY = MIN(CGRectGetMinY(firstR), CGRectGetMinY(lastR)) - 22.0;
@@ -1409,7 +1410,7 @@ void DKInteractionObserveTouches(UIWindow *window, NSSet<UITouch *> *touches) {
     }
     if (phase == UITouchPhaseBegan) {
         if (gPressTouch) DKReleasePress(YES);
-        if (gDockSlideTouch) DKFinishDockSlideHover(YES);
+        if (gDockSlideTouch || gDockSlideCachedSlotGroups) DKFinishDockSlideHover(YES);
         CGPoint point = [touch locationInView:window];
         gTouchBeganWindowPoint = point;
 

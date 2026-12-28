@@ -1115,14 +1115,19 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     [CATransaction setDisableActions:YES];
 
     DKInsSyncNativeSystemThemeWithOptions(root, followSystem, NO);
+    // 中间页、结果页和联想页也可能在 childViewControllers 中，同次换色仅同步一次。
+    NSMutableArray<UIViewController *> *pages = [NSMutableArray arrayWithCapacity:3];
     for (NSString *prop in @[ @"searchMiddleViewController", @"searchResultViewController", @"searchSugViewController" ]) {
         UIViewController *child = DKSearchObjProperty(vc, prop);
-        if ([child isKindOfClass:UIViewController.class] && child.isViewLoaded) {
+        if ([child isKindOfClass:UIViewController.class] && child.isViewLoaded &&
+            [pages indexOfObjectIdenticalTo:child] == NSNotFound) {
+            [pages addObject:child];
             DKInsSyncNativeSystemThemeWithOptions(child.view, followSystem, NO);
         }
     }
-    for (UIViewController *child in vc.childViewControllers) {
-        if (child.isViewLoaded) {
+    NSArray<UIViewController *> *children = vc.childViewControllers;
+    for (UIViewController *child in children) {
+        if (child.isViewLoaded && [pages indexOfObjectIdenticalTo:child] == NSNotFound) {
             DKInsSyncNativeSystemThemeWithOptions(child.view, followSystem, NO);
         }
     }
@@ -1167,15 +1172,14 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     }
 
     DKSearchApplyDarkSubtree(root, unified, pageW, NO, 0);
-    for (UIViewController *child in vc.childViewControllers) {
+    for (UIViewController *child in children) {
         if (![child isKindOfClass:NSClassFromString(@"AWESearchMiddleFeedViewController")]) continue;
         for (UIViewController *list in child.childViewControllers) {
             if ([list isKindOfClass:NSClassFromString(@"AWEDCFeedListViewController")]) DKSearchSyncMiddleList(list, YES);
         }
     }
-    for (NSString *prop in @[ @"searchMiddleViewController", @"searchResultViewController", @"searchSugViewController" ]) {
-        UIViewController *child = DKSearchObjProperty(vc, prop);
-        if ([child isKindOfClass:UIViewController.class] && child.isViewLoaded && ![child.view isDescendantOfView:root]) {
+    for (UIViewController *child in pages) {
+        if (child.isViewLoaded && ![child.view isDescendantOfView:root]) {
             DKSearchSetTrackedViewBg(child.view, unified);
             DKSearchApplyDarkSubtree(child.view, unified, pageW, NO, 0);
         }

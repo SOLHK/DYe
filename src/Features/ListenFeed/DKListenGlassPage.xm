@@ -18,6 +18,8 @@ static const CGFloat kDKListenFilterPoseScale = 0.92;
 
 static NSHashTable<AWEListenFeedViewController *> *gDKListenPages;
 static NSHashTable<AWEListenFeedContentFilterContainerView *> *gDKListenFilterContainers;
+static char kDKListenGradientHiddenKey;
+static char kDKListenFilterPoseKey;
 
 static void DKListenPageSync(AWEListenFeedViewController *page) {
     UIButton *button = page.titleButton;
@@ -41,7 +43,15 @@ static void DKListenFilterCardsSync(AWEListenFeedContentFilterContainerView *con
             if (![card isKindOfClass:cardClass]) continue;
             // 卡片原生底是一层渐变，有玻璃时不显示。
             for (CALayer *sublayer in card.layer.sublayers) {
-                if ([sublayer isKindOfClass:CAGradientLayer.class]) sublayer.hidden = on;
+                if (![sublayer isKindOfClass:CAGradientLayer.class]) continue;
+                NSNumber *saved = objc_getAssociatedObject(sublayer, &kDKListenGradientHiddenKey);
+                if (on && !sublayer.hidden) {
+                    objc_setAssociatedObject(sublayer, &kDKListenGradientHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sublayer.hidden = YES;
+                } else if (!on && saved) {
+                    sublayer.hidden = NO;
+                    objc_setAssociatedObject(sublayer, &kDKListenGradientHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
             }
             if (on) {
                 [store placeGlassFor:card in:card frame:card.bounds shape:DKChatGlassShapeRounded
@@ -84,6 +94,7 @@ static void DKListenFilterRefresh(void) {
     if (!DKListenGlassOn()) return;
     UIView *container = self.contentFilterContainerView;
     container.maskView = nil;
+    objc_setAssociatedObject(container, &kDKListenFilterPoseKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (show) {
         container.alpha = 0.0;
         container.transform = DKListenFilterCollapsedTransform(self);
@@ -101,7 +112,11 @@ static void DKListenFilterRefresh(void) {
 
 - (void)finishFilterViewShow:(BOOL)show {
     %orig;
-    self.contentFilterContainerView.transform = CGAffineTransformIdentity;
+    UIView *container = self.contentFilterContainerView;
+    if (objc_getAssociatedObject(container, &kDKListenFilterPoseKey)) {
+        objc_setAssociatedObject(container, &kDKListenFilterPoseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        container.transform = CGAffineTransformIdentity;
+    }
 }
 
 %end

@@ -564,8 +564,8 @@ static void DKNotiRestoreHint(AWEInnerPushCommonView *common) {
     DKNotiWalkLabels(root, 0, ^(UILabel *label) {
         NSNumber *hidden = objc_getAssociatedObject(label, &kHintHiddenKey);
         if (!hidden) return;
-        label.hidden = hidden.boolValue;
         objc_setAssociatedObject(label, &kHintHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        label.hidden = hidden.boolValue;
     });
 }
 
@@ -593,13 +593,14 @@ static void DKNotiHideHintLabel(UILabel *label) {
 // （拖动触发 layout 才重新扫）才跟上。这里在写入点当场补，不等下一次布局。
 // 全应用的 UILabel 都会走到：横幅住在自己那个 999 窗口里，一次 window 判定就挡掉绝大多数；
 // 还没挂进窗口的横幅取不到 window，退回「当前有没有横幅在场」再细查。
-static void DKNotiReapplyInk(UILabel *label) {
+static void DKNotiReapplyInk(UILabel *label, NSString *newText) {
     if (gInkReapplying) return;
-    if (![label.window isKindOfClass:%c(AWEInnerNotificationWindow)]
-        && gContainers.count == 0 && gCommonViews.count == 0) {
-        return;
-    }
+    UIWindow *window = label.window;
+    Class bannerWindow = %c(AWEInnerNotificationWindow);
+    if (window && bannerWindow && ![window isKindOfClass:bannerWindow]) return;
+    if (!window && !gContainers.count && !gCommonViews.count) return;
     if (!DKNotiEnabled()) return;
+    if (newText && DKNotiIsHintText(newText) && DKNotiCommonOf(label)) DKNotiHideHintLabel(label);
 
     for (UIView *node = label; node; node = node.superview) {
         // 按钮标题由 UIButtonConfiguration 管，写 textColor 会被配置刷掉，两边打架。
@@ -774,27 +775,21 @@ static void DKNotiRefreshVisible(void) {
 
 - (void)setText:(NSString *)text {
     %orig;
-    if (DKNotiEnabled() && DKNotiIsHintText(text) && DKNotiCommonOf(self)) {
-        DKNotiHideHintLabel(self);
-    }
-    DKNotiReapplyInk(self);
+    DKNotiReapplyInk(self, text);
 }
 
 - (void)setAttributedText:(NSAttributedString *)text {
     %orig;
-    if (DKNotiEnabled() && DKNotiIsHintText(text.string) && DKNotiCommonOf(self)) {
-        DKNotiHideHintLabel(self);
-    }
-    DKNotiReapplyInk(self);
+    DKNotiReapplyInk(self, text.string);
 }
 
 - (void)setTextColor:(UIColor *)color {
     %orig;
-    DKNotiReapplyInk(self);
+    DKNotiReapplyInk(self, nil);
 }
 
 - (void)setHidden:(BOOL)hidden {
-    if (!hidden && DKNotiEnabled() && objc_getAssociatedObject(self, &kHintHiddenKey)) {
+    if (!hidden && objc_getAssociatedObject(self, &kHintHiddenKey) && DKNotiEnabled()) {
         NSString *text = self.text.length ? self.text : self.attributedText.string;
         if (DKNotiIsHintText(text)) {
             %orig(YES);

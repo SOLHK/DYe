@@ -37,19 +37,14 @@ static void DKTrackFollowLiveCapsule(UIView *capsule) {
     [gDKFollowLiveCapsules addObject:capsule];
 }
 
-static void DKSyncFollowLiveCapsule(UIView *capsule) {
-    if (!capsule) return;
-    DKTrackFollowLiveCapsule(capsule);
-    BOOL hide = DKFollowLiveCapsuleHidden();
+static void DKApplyFollowLiveCapsuleHidden(UIView *capsule, BOOL hide) {
+    BOOL wasApplying = gDKCapsuleApplying;
     gDKCapsuleApplying = YES;
-    if (hide) {
-        capsule.hidden = YES;
-        capsule.alpha = 0.0;
-        capsule.userInteractionEnabled = NO;
-    } else {
-        capsule.userInteractionEnabled = YES;
-    }
-    gDKCapsuleApplying = NO;
+    if (capsule.hidden != hide) capsule.hidden = hide;
+    CGFloat alpha = hide ? 0.0 : 1.0;
+    if (capsule.alpha != alpha) capsule.alpha = alpha;
+    if (capsule.userInteractionEnabled == hide) capsule.userInteractionEnabled = !hide;
+    gDKCapsuleApplying = wasApplying;
 }
 
 static void DKFollowLiveCapsuleRefresh(void) {
@@ -59,17 +54,7 @@ static void DKFollowLiveCapsuleRefresh(void) {
     }
     BOOL hide = DKFollowLiveCapsuleHidden();
     for (UIView *capsule in gDKFollowLiveCapsules.allObjects) {
-        gDKCapsuleApplying = YES;
-        if (hide) {
-            capsule.hidden = YES;
-            capsule.alpha = 0.0;
-            capsule.userInteractionEnabled = NO;
-        } else {
-            capsule.userInteractionEnabled = YES;
-            capsule.hidden = NO;
-            capsule.alpha = 1.0;
-        }
-        gDKCapsuleApplying = NO;
+        DKApplyFollowLiveCapsuleHidden(capsule, hide);
     }
     if (!hide) {
         SEL updateSel = @selector(updateSkylightCapsuleView:);
@@ -87,16 +72,13 @@ static void DKFollowLiveCapsuleRefresh(void) {
 
 - (void)didMoveToSuperview {
     %orig;
-    DKSyncFollowLiveCapsule(self);
+    DKTrackFollowLiveCapsule(self);
+    if (DKFollowLiveCapsuleHidden()) DKApplyFollowLiveCapsuleHidden(self, YES);
 }
 
 - (void)layoutSubviews {
     %orig;
-    if (DKFollowLiveCapsuleHidden()) {
-        DKSyncFollowLiveCapsule(self);
-    } else {
-        DKTrackFollowLiveCapsule(self);
-    }
+    if (DKFollowLiveCapsuleHidden()) DKApplyFollowLiveCapsuleHidden(self, YES);
 }
 
 - (void)setHidden:(BOOL)hidden {
@@ -128,7 +110,7 @@ static void DKFollowLiveCapsuleRefresh(void) {
 - (void)showWithAnimated:(BOOL)animated completion:(id)completion {
     DKTrackFollowLiveCapsule(self);
     if (DKFollowLiveCapsuleHidden()) {
-        DKSyncFollowLiveCapsule(self);
+        DKApplyFollowLiveCapsuleHidden(self, YES);
         if (completion) {
             void (^blk)(void) = completion;
             blk();

@@ -323,7 +323,11 @@ static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ow
         UIViewController *vc = (UIViewController *)resp;
         NSString *cls = NSStringFromClass(vc.class);
         if ([cls hasPrefix:@"AWESearch"] || [cls hasPrefix:@"AWEGeneralSearch"]) {
-            if (searchCell) *searchCell = YES;
+            // 挂载时直接交给搜索页处理。其余布局仍按 Lynx 归属与播放器边界判定。
+            if (searchCell) {
+                *searchCell = YES;
+                return DKDarkSurfaceScopeNone;
+            }
             if (DKDarkIsInsideSearchLynxView(view)) {
                 if (ownerOut) *ownerOut = vc;
                 return DKDarkSurfaceScopeSearchLynx;
@@ -2054,8 +2058,8 @@ static void DKDarkApplyReusableView(UIView *view, BOOL mounted) {
     if (!view.window) return;
     UIViewController *owner = nil;
     BOOL search = NO;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(view, &owner, &search);
-    if (mounted && search) {
+    DKDarkSurfaceScope scope = DKDarkScopeForView(view, &owner, mounted ? &search : NULL);
+    if (search) {
         DKSearchApplyMountedCellTheme(view);
         return;
     }

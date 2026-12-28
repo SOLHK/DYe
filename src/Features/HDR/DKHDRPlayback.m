@@ -374,14 +374,14 @@ static void DKInspectViewSubtreeForVideo(UIView *view, UIView *skipView, UIWindo
     }
 }
 
-static CGFloat DKCurrentExposure(UIViewController *page) {
+static CGFloat DKCurrentExposure(UIViewController *page, BOOL confirmedOnscreen) {
     if (@available(iOS 26.0, *)) {
         UIView *view = page.viewIfLoaded;
         UIWindow *window = view.window;
-        BOOL displaying = DKFlag(page, @selector(isDisplaying));
-        BOOL preload = DKFlag(page, @selector(isPreload));
+        BOOL displaying = confirmedOnscreen || DKFlag(page, @selector(isDisplaying));
+        BOOL preload = !confirmedOnscreen && DKFlag(page, @selector(isPreload));
         BOOL visible = window && window.windowScene.activationState == UISceneActivationStateForegroundActive
-            && DKOnscreen(view, window) && displaying && !preload;
+            && displaying && !preload && (confirmedOnscreen || DKOnscreen(view, window));
         sLastVisible = visible;
         sLastCurHeadroom = window.screen ? window.screen.currentEDRHeadroom : 1.0;
         sLastPotHeadroom = window.screen ? window.screen.potentialEDRHeadroom : 1.0;
@@ -541,11 +541,11 @@ static UIViewController *DKScanOnscreenInteractionPage(UIWindow *window) {
 }
 
 // 必须同步校验 DKOnscreen，防止旧 sPage 滑出屏幕但 isDisplaying 仍为 YES 时死锁在「不在屏」。
-static void DKRecoverActivePageIfNeeded(BOOL allowWindowScan) {
+static BOOL DKRecoverActivePageIfNeeded(BOOL allowWindowScan) {
     UIView *curView = sPage.viewIfLoaded;
     if (sPage && curView.window && DKFlag(sPage, @selector(isDisplaying))
         && !DKFlag(sPage, @selector(isPreload)) && DKOnscreen(curView, curView.window)) {
-        return;
+        return YES;
     }
     UIViewController *active = DKSmartCleanActivePlaybackPage();
     UIView *actView = active.viewIfLoaded;
@@ -555,11 +555,11 @@ static void DKRecoverActivePageIfNeeded(BOOL allowWindowScan) {
         if (model) {
             sPage = active;
             sModel = model;
-            return;
+            return YES;
         }
     }
     // 展示、换片和落位有各自的页面回调。设置变更、回前台或丢失旧页时才需要整窗查找。
-    if (!allowWindowScan && !sPage) return;
+    if (!allowWindowScan && !sPage) return NO;
     UIWindow *win = DKFindActiveKeyWindow();
     UIViewController *scanned = DKScanOnscreenInteractionPage(win);
     if (scanned) {
@@ -569,6 +569,7 @@ static void DKRecoverActivePageIfNeeded(BOOL allowWindowScan) {
             sModel = model;
         }
     }
+    return NO;
 }
 
 static void DKEnsureTraitObserverForWindow(UIWindow *window) {
@@ -600,6 +601,7 @@ static void DKRecordHDRTimelineIfChanged(void) {
 }
 
 static void DKRefresh(BOOL allowWindowScan) {
+    BOOL confirmedOnscreen = NO;
     if (sMask) {
         // Keep the last table across the gap between outgoing and incoming cells.
         // Landing and the existing playback timer both re-read the current page.
@@ -608,7 +610,7 @@ static void DKRefresh(BOOL allowWindowScan) {
         if (view.window) lastTable = (UITableView *)DKFeedTableForView(view);
         UITableView *table = lastTable;
         if (table.window && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table))) return;
-        DKRecoverActivePageIfNeeded(allowWindowScan);
+        confirmedOnscreen = DKRecoverActivePageIfNeeded(allowWindowScan);
     }
     UIViewController *page = sPage;
     if (!page || !sMask || !page.viewIfLoaded.window || !sModel) {
@@ -627,7 +629,7 @@ static void DKRefresh(BOOL allowWindowScan) {
         return;
     }
     DKEnsureTraitObserverForWindow(page.viewIfLoaded.window);
-    CGFloat factor = DKCurrentExposure(page);
+    CGFloat factor = DKCurrentExposure(page, confirmedOnscreen);
     sLastFactor = factor;
     if (factor <= 1.0) DKHDRRestoreColors();
     else DKHDRUpdateColors(page, sMask, factor);

@@ -28,7 +28,6 @@
 #import <math.h>
 
 static NSString *const kDKTopBarAlphaOwner = @"topbar.motion";
-static NSString *const kDKTopBarSiriaiBreathKey = @"DYe.topBarSiriaiBreath";
 
 static __weak UIView *gTopContainer = nil;
 static __weak UIView *gTopLeftItem = nil;
@@ -62,9 +61,6 @@ static double gTopLastFrameTime = 0.0;
 
 static double gTopSiriaiMaterial = 1.0;
 static double gTopSubmittedMaterial = 1.0;
-static double gTopBreathScale = 1.0;
-static double gTopSubmittedBreath = 1.0;
-static BOOL gTopSiriaiBreathing = NO;
 static BOOL gTopSiriaiHidesLine = NO;
 static BOOL gTopSiriaiFadingLine = NO;
 static BOOL gTopVelocityAdaptiveCached = NO;
@@ -161,8 +157,8 @@ static void DKTopSetTransform(UIView *view, CGAffineTransform t, BOOL exact) {
 }
 
 static void DKTopStopTikTokAnimator(void) {
-    gTopTikTokAnimGen++;
     if (gTopTikTokAnimator) {
+        gTopTikTokAnimGen++;
         UIViewPropertyAnimator *anim = gTopTikTokAnimator;
         gTopTikTokAnimator = nil;
         if (anim.state != UIViewAnimatingStateInactive) {
@@ -176,36 +172,11 @@ static void DKTopStopTikTokAnimator(void) {
 
 static void DKTopPauseDisplayLink(void) {
     BOOL wasRunning = gTopDisplayLink && !gTopDisplayLink.paused;
-    if (wasRunning) gTopDisplayLink.paused = YES;
-    gTopLastFrameTime = 0.0;
-}
-
-static void DKTopStopSiriaiBreath(void) {
-    if (!gTopSiriaiBreathing) return;
-    if (gTopSiriaiLine && [gTopSiriaiLine animationForKey:kDKTopBarSiriaiBreathKey]) {
-        CALayer *pres = gTopSiriaiLine.presentationLayer;
-        float modelOp = gTopSiriaiLine.opacity;
-        if (pres && isfinite(pres.opacity) && modelOp > 1e-4f) {
-            double scale = DKSiriaiBreathTakeoverScale(modelOp, pres.opacity);
-            gTopBreathScale = scale;
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            gTopSiriaiLine.opacity = (float)fmax(0.0, fmin(1.0, modelOp * scale));
-            [gTopSiriaiLine removeAnimationForKey:kDKTopBarSiriaiBreathKey];
-            [CATransaction commit];
-        } else {
-            [gTopSiriaiLine removeAnimationForKey:kDKTopBarSiriaiBreathKey];
-            gTopBreathScale = 1.0;
-        }
+    if (wasRunning) {
+        gTopDisplayLink.paused = YES;
+        DKRefreshRateResetUIAnimationClock();
     }
-    gTopSiriaiBreathing = NO;
-}
-
-static void DKTopSyncSiriaiBreath(BOOL eligible, float baseOpacity) {
-    // 与底栏保持一致：静息短线态零常驻 CABasicAnimation，彻底释放空闲播放期 RenderServer 合成负载。
-    (void)eligible;
-    (void)baseOpacity;
-    DKTopStopSiriaiBreath();
+    gTopLastFrameTime = 0.0;
 }
 
 #import "DKGlassTabBar.h"
@@ -233,7 +204,6 @@ void DKTopBarMotionSyncSiriaiLineFade(BOOL fading) {
         if (!gTopSiriaiHidesLine || !gTopCompact || gTopFollowing || gTopSiriaiFadingLine) return;
         gTopFadeGen++;
         gTopScheduledFadeTicket = 0;
-        DKTopStopSiriaiBreath();
         gTopSiriaiFadingLine = YES;
         DKTopStartDisplayLink();
     } else {
@@ -246,7 +216,6 @@ void DKTopBarMotionSyncSiriaiLineFade(BOOL fading) {
 }
 
 static void DKTopScheduleSiriaiFade(void) {
-    gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
     if (!gTopSiriaiHidesLine || !gTopCompact || gTopFollowing || gTopSiriaiFadingLine) return;
     if (gTopSiriaiMaterial >= DKSiriaiHiddenProgress - 0.001) return;
     if (gTopScheduledFadeTicket != 0 && gTopScheduledFadeTicket == gTopFadeGen
@@ -263,7 +232,6 @@ static void DKTopScheduleSiriaiFade(void) {
                                          gTopFollowing ? 1 : 0, gTopSiriaiHidesLine ? 1 : 0, gTopCompact ? 1 : 0)) {
             return;
         }
-        DKTopStopSiriaiBreath();
         gTopSiriaiFadingLine = YES;
         DKTopStartDisplayLink();
         DKTopNotifyPeerSiriaiLineFade(YES);
@@ -273,8 +241,6 @@ static void DKTopScheduleSiriaiFade(void) {
 static void DKTopSyncSiriaiLineLayer(DKTopBarGeometry geom, BOOL exact) {
     float rawFill = (float)fmax(0.0, fmin(1.0, geom.whiteAmount * geom.surfaceAlpha * (1.0 + 0.04 * geom.luminousSheen)));
     if (gTopActiveMode != DKTopBarCollapseModeSiriai || rawFill <= 0.0005f || !gTopContainer.window) {
-        DKTopStopSiriaiBreath();
-        gTopBreathScale = 1.0;
         gTopLineFrame = CGRectZero;
         if (gTopSiriaiLine && gTopSiriaiLine.opacity != 0.0f) gTopSiriaiLine.opacity = 0.0f;
         return;
@@ -319,12 +285,8 @@ static void DKTopSyncSiriaiLineLayer(DKTopBarGeometry geom, BOOL exact) {
     CGFloat border = MIN(0.5, (CGFloat)geom.capsuleHeight * 0.16);
     if (fabs(gTopSiriaiLine.borderWidth - border) > 1e-3) gTopSiriaiLine.borderWidth = border;
 
-    if (gTopFollowing || gTopSiriaiFadingLine || geom.whiteAmount < 0.95 || geom.surfaceAlpha < 0.95) {
-        DKTopStopSiriaiBreath();
-    }
-    float alpha = (float)fmax(0.0, fmin(1.0, rawFill * gTopBreathScale));
-    if (exact ? (gTopSiriaiLine.opacity != alpha) : (fabsf(gTopSiriaiLine.opacity - alpha) > 1e-4f)) {
-        gTopSiriaiLine.opacity = alpha;
+    if (exact ? (gTopSiriaiLine.opacity != rawFill) : (fabsf(gTopSiriaiLine.opacity - rawFill) > 1e-4f)) {
+        gTopSiriaiLine.opacity = rawFill;
     }
 }
 
@@ -340,9 +302,8 @@ static void DKTopApplyGeometry(BOOL exact, BOOL materialOnly) {
         : DKTopBarTikTokShape(gTopRest, frame, reduceMotion ? 1 : 0);
 
     gTopLastGeometry = geom;
-    gTopSubmittedFrame = frame;
+    if (!materialOnly) gTopSubmittedFrame = frame;
     gTopSubmittedMaterial = gTopSiriaiMaterial;
-    gTopSubmittedBreath = gTopBreathScale;
     gTopHasPose = YES;
 
     [CATransaction begin];
@@ -370,10 +331,6 @@ static void DKTopApplyGeometry(BOOL exact, BOOL materialOnly) {
                         ? CGAffineTransformIdentity
                         : CGAffineTransformMakeScale(relSx, relSy);
                     DKTopSetTransform(capsule, capT, exact);
-                    if (exact ? (capsule.alpha != (CGFloat)geom.glassAlpha)
-                              : (fabs(capsule.alpha - (CGFloat)geom.glassAlpha) > 1e-4)) {
-                        capsule.alpha = (CGFloat)geom.glassAlpha;
-                    }
                 }
 
                 BOOL inRefresh = (gTopRefreshTipProgress > 0.01);
@@ -422,6 +379,12 @@ static void DKTopApplyGeometry(BOOL exact, BOOL materialOnly) {
             }
         }
 
+        // The glass keeps fading into the line after the geometry settles.
+        UIView *glass = gTopCapsule;
+        if (glass && (exact ? glass.alpha != (CGFloat)geom.glassAlpha
+                            : fabs(glass.alpha - (CGFloat)geom.glassAlpha) > 1e-4)) {
+            glass.alpha = (CGFloat)geom.glassAlpha;
+        }
         DKTopSyncSiriaiLineLayer(geom, exact);
     }];
     [CATransaction commit];
@@ -441,7 +404,6 @@ static void DKTopApplyTikTokGeometryAnimated(DKTopBarGeometry geom,
     gTopLastGeometry = geom;
     gTopSubmittedFrame = gTopMotion.frame;
     gTopSubmittedMaterial = 1.0;
-    gTopSubmittedBreath = 1.0;
     gTopHasPose = YES;
 
     CGFloat midY = (CGFloat)(gTopRest.containerHeight * 0.5);
@@ -543,7 +505,6 @@ static void DKTopApplyTikTokGeometryAnimated(DKTopBarGeometry geom,
 static void DKTopRestoreAllViewsToRest(void) {
     DKTopPauseDisplayLink();
     DKTopStopTikTokAnimator();
-    DKTopStopSiriaiBreath();
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
@@ -583,7 +544,6 @@ static void DKTopRestoreAllViewsToRest(void) {
     gTopGrabOvertravel = 0.0;
     gTopDragTarget = 0.0;
     gTopSiriaiMaterial = 1.0;
-    gTopBreathScale = 1.0;
     gTopSiriaiFadingLine = NO;
     gTopFadeGen++;
     gTopScheduledFadeTicket = 0;
@@ -598,7 +558,6 @@ static void DKTopFinishMotion(void) {
     gTopOvertravel = 0.0;
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
     DKDockMotionReset(&gTopMotion, siri ? 1 : 0, gTopDragTarget);
-    gTopBreathScale = 1.0;
     gTopSiriaiMaterial = (siri && gTopCompact)
         ? (gTopSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
         : 1.0;
@@ -606,19 +565,8 @@ static void DKTopFinishMotion(void) {
     gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
     DKTopApplyGeometry(YES, NO);
 
-    if (siri) {
-        double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gTopSiriaiMaterial);
-        double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gTopSiriaiMaterial);
-        BOOL eligible = DKSiriaiBreathEligible(
-            gTopCompact ? 1 : 0, gTopFollowing ? 1 : 0, gTopSiriaiFadingLine ? 1 : 0,
-            0, UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
-            gTopProgress, 0.0, surfaceAlpha, matWhite) != 0;
-        DKTopSyncSiriaiBreath(eligible, gTopSiriaiLine ? gTopSiriaiLine.opacity : 0.0f);
-        if (gTopSiriaiHidesLine && gTopCompact && !gTopSiriaiFadingLine) {
-            DKTopScheduleSiriaiFade();
-        }
-    } else {
-        DKTopStopSiriaiBreath();
+    if (siri && gTopSiriaiHidesLine && gTopCompact && !gTopSiriaiFadingLine) {
+        DKTopScheduleSiriaiFade();
     }
 }
 
@@ -636,16 +584,17 @@ static void DKTopFinishMotion(void) {
     }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
         DKRefreshRateHardwareMaxFPS(gTopContainer.window.windowScene.screen));
-    double dt = DKDockFrameDelta(&gTopLastFrameTime, link.timestamp, link.targetTimestamp);
+    // Integrate over the same presentation interval as the bottom Dock during ProMotion changes.
+    double dt = DKDockPresentationDelta(&gTopLastFrameTime, link.timestamp, link.targetTimestamp);
+    if (dt <= 0.0) return;
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
     double goal = gTopFollowing ? gTopDragTarget : (gTopCompact ? 1.0 : 0.0);
     double prevGeom = gTopProgress;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     if (reduceMotion) DKDockMotionReset(&gTopMotion, siri ? 1 : 0, goal);
 
-    double presentTime = (link.targetTimestamp > link.timestamp) ? link.targetTimestamp : (link.timestamp + dt);
     DKDockMotionSetVelocityAdaptive(&gTopMotion, gTopVelocityAdaptiveCached ? 1 : 0);
-    DKDockFrame frame = DKDockMotionStepTimed(&gTopMotion, dt, presentTime);
+    DKDockFrame frame = DKDockMotionStepTimed(&gTopMotion, dt, gTopLastFrameTime);
     double geom = fmin(1.0, fmax(0.0, frame.progress));
     gTopProgress = geom;
     gTopOvertravel = frame.progress - geom;
@@ -668,22 +617,14 @@ static void DKTopFinishMotion(void) {
             && fabs(gTopSiriaiMaterial - DKSiriaiWhiteProgress) <= 0.001) {
             DKTopScheduleSiriaiFade();
         }
-        if (reduceMotion) {
-            gTopBreathScale = 1.0;
-        } else if (!gTopSiriaiFadingLine && fabs(gTopBreathScale - 1.0) > 5e-4) {
-            gTopBreathScale = DKSiriaiBreathTakeoverStep(gTopBreathScale, dt);
-        }
     } else {
         gTopSiriaiMaterial = 1.0;
-        gTopBreathScale = 1.0;
     }
 
     BOOL poseChanged = !gTopHasPose || DKDockVisibleFrameChanged(gTopSubmittedFrame, frame);
-    BOOL matChanged = fabs(gTopSiriaiMaterial - gTopSubmittedMaterial) > 0.00025
-        || fabs(gTopBreathScale - gTopSubmittedBreath) > 0.0005;
+    BOOL matChanged = fabs(gTopSiriaiMaterial - gTopSubmittedMaterial) > 0.00025;
     BOOL matSettled = !siri || fabs(gTopSiriaiMaterial - expectedMat) <= 1e-5;
-    BOOL breathSettled = !siri || gTopSiriaiFadingLine || fabs(gTopBreathScale - 1.0) <= 5e-4;
-    BOOL settled = frame.settled && matSettled && breathSettled;
+    BOOL settled = frame.settled && matSettled;
 
     if (settled && !gTopFollowing) {
         DKTopFinishMotion();
@@ -719,9 +660,11 @@ static void DKTopEnsureDisplayLink(void) {
 
 static void DKTopStartDisplayLink(void) {
     if (gTopActiveMode == DKTopBarCollapseModeOff || gTopActiveMode == DKTopBarCollapseModeTikTok || !gTopContainer.window) return;
+    if (gTopDisplayLink && !gTopDisplayLink.paused) return;
     DKTopEnsureDisplayLink();
     if (gTopDisplayLink.paused) {
         gTopLastFrameTime = 0.0;
+        DKRefreshRateResetUIAnimationClock();
         gTopDisplayLink.paused = NO;
     }
 }
@@ -1044,7 +987,6 @@ void DKTopBarMotionSetRefreshTipProgress(CGFloat progress) {
 BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     if (caughtMotion) *caughtMotion = NO;
     if (!DKTopBarMotionFeedReady()) return NO;
-    DKTopStopSiriaiBreath();
     gTopSessionGen++;
 
     BOOL active = gTopHasPose
@@ -1121,7 +1063,6 @@ void DKTopBarMotionUpdateFeedDrag(CGFloat target, CGFloat rawTranslationY, CGFlo
         gTopMotion.frame.shellY = DKDockLimit(rawTranslationY * 0.045, -3.6, 3.2);
         gTopMotion.frame.strain = DKDockLimit(rawTranslationY / 90.0, -1.0, 1.0);
         gTopMotion.frame.settled = 0;
-        DKTopStopTikTokAnimator();
         DKTopApplyGeometry(NO, NO);
         return;
     }
@@ -1175,7 +1116,6 @@ void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
     gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
     if (wasFollowing || !compact) {
-        DKTopStopSiriaiBreath();
         gTopSiriaiFadingLine = compact && gTopProgress >= 0.92
             && DKSiriaiShouldPreserveHiddenLine(1, gTopSiriaiHidesLine ? 1 : 0,
                                                 gTopSiriaiFadingLine ? 1 : 0, gTopSiriaiMaterial);
@@ -1186,11 +1126,10 @@ void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
     double expectedMat = (siri && compact)
         ? (gTopSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
         : 1.0;
-    BOOL breathSettled = !siri || gTopSiriaiFadingLine || fabs(gTopBreathScale - 1.0) <= 5e-4;
     if (gTopCompact == compact && !wasFollowing && animated && !gTopMotion.held && gTopMotion.macroGoal == goal
         && ((gTopDisplayLink && !gTopDisplayLink.paused)
             || (fabs(gTopProgress - goal) <= 1e-5 && fabs(gTopOvertravel) <= 1e-5
-                && gTopMotion.frame.settled && breathSettled
+                && gTopMotion.frame.settled
                 && fabs(gTopSiriaiMaterial - expectedMat) <= 1e-5))) {
         if (siri && compact && gTopSiriaiHidesLine && !gTopSiriaiFadingLine
             && gTopSiriaiMaterial < DKSiriaiHiddenProgress - 0.001) {
@@ -1204,7 +1143,7 @@ void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
 
     if (!animated || !gTopContainer.window || UIAccessibilityIsReduceMotionEnabled()
         || (fabs(gTopProgress - goal) <= 1e-5 && fabs(gTopOvertravel) <= 1e-5
-            && gTopMotion.frame.settled && breathSettled
+            && gTopMotion.frame.settled
             && fabs(gTopSiriaiMaterial - expectedMat) <= 1e-5)) {
         DKTopFinishMotion();
         return;
@@ -1224,13 +1163,6 @@ void DKTopBarMotionReconcileIdle(BOOL hasActivePan) {
         DKTopBarMotionEndFeedDrag(gTopCompact, 0.0, YES);
     } else if (gTopActiveMode == DKTopBarCollapseModeSiriai && gTopCompact
                && (!gTopDisplayLink || gTopDisplayLink.paused)) {
-        double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gTopSiriaiMaterial);
-        double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gTopSiriaiMaterial);
-        BOOL eligible = DKSiriaiBreathEligible(
-            1, 0, gTopSiriaiFadingLine ? 1 : 0, 0,
-            UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
-            gTopProgress, 0.0, surfaceAlpha, matWhite) != 0;
-        DKTopSyncSiriaiBreath(eligible, gTopSiriaiLine ? gTopSiriaiLine.opacity : 0.0f);
         if (gTopSiriaiHidesLine && !gTopSiriaiFadingLine && gTopSiriaiMaterial < DKSiriaiHiddenProgress - 0.001) {
             DKTopScheduleSiriaiFade();
         }

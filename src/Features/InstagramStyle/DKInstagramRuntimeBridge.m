@@ -644,7 +644,7 @@ static void DKInsPauseBackgroundReelsPlayersInFeed(AWEFeedContainerViewControlle
                 playing = ((BOOL (*)(id, SEL))objc_msgSend)(vc, @selector(isPlaying));
             }
             if (playing && [vc respondsToSelector:@selector(pause)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pause));
+                [(AWEDPlayerViewController_Merge *)vc pause];
             }
             continue;
         }
@@ -2016,6 +2016,8 @@ static BOOL DKInsTryInvokeRepostService(UIViewController *interactionVC, BOOL cu
 }
 
 static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id value);
+static NSArray<Class> *DKInsDiscoverLongPressVMClasses(void);
+
 static BOOL DKInsTriggerHeadlessLongPressAction(UIViewController *interactionVC,
                                                 NSArray<NSString *> *bizIDs,
                                                 NSArray<NSString *> *titleKeywords,
@@ -2060,16 +2062,8 @@ static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NS
         return YES;
     }
 
-    // 兜底扫描 AWELongPressPanelBaseViewModel 子类中属于「推荐给朋友 / 转发」的真实原生业务 VM（严格排除 teen/dislike）。
-    Class baseCls = NSClassFromString(@"AWELongPressPanelBaseViewModel");
-    if (!baseCls) return NO;
-    unsigned int count = 0;
-    Class *classes = objc_copyClassList(&count);
-    if (!classes) return NO;
-    NSMutableArray<Class> *matched = [NSMutableArray array];
-    for (unsigned int i = 0; i < count; i++) {
-        Class c = classes[i];
-        if (c == baseCls) continue;
+    // 沿用长按菜单已发现的真实 VM 子类，避免每次兜底都枚举并转换全进程类名。
+    for (Class c in DKInsDiscoverLongPressVMClasses()) {
         const char *cname = class_getName(c);
         if (!cname) continue;
         NSString *low = [NSString stringWithUTF8String:cname].lowercaseString;
@@ -2086,15 +2080,6 @@ static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NS
             || [low containsString:@"teen"] || [low containsString:@"minor"]) {
             continue;
         }
-        Class sup = class_getSuperclass(c);
-        while (sup) {
-            if (sup == baseCls) { [matched addObject:c]; break; }
-            sup = class_getSuperclass(sup);
-        }
-    }
-    free(classes);
-
-    for (Class c in matched) {
         @try {
             id vm = nil;
             SEL lpSel = NSSelectorFromString(@"longPressPanelViewModel");

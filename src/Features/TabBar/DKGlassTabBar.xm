@@ -252,11 +252,6 @@ UIView *DKGlassPlatterCurrent(void) {
     return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden)) ? nil : gPlatter;
 }
 
-static CGRect DKGlassFeedOutline(void) {
-    if (CGRectIsEmpty(gFeedCameraFrame)) return gCapsuleFrame;
-    return CGRectUnion(gCapsuleFrame, gFeedCameraFrame);
-}
-
 static CGRect DKGlassFeedLayoutOutline(void) {
     CGRect cap = CGRectIsEmpty(gLayoutCapsuleFrame) ? gCapsuleFrame : gLayoutCapsuleFrame;
     CGRect cam = CGRectIsEmpty(gLayoutCameraFrame) ? gFeedCameraFrame : gLayoutCameraFrame;
@@ -4376,12 +4371,6 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
             DKGlassScheduleSiriaiFade();
         }
     }
-}
-
-void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, CGFloat velocityY,
-                                      CGFloat windowX, NSTimeInterval timestamp) {
-    DKGlassTabBarUpdateFeedDragMotion2D(target, 0.0, rawTranslationY, 0.0, velocityY,
-                                        CGPointMake(windowX, gGripWindowY), timestamp);
 }
 
 void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat rawTranslationX, CGFloat rawTranslationY,

@@ -33,10 +33,6 @@ static const unsigned long long kDKPlaybackQuickSpeedAction = 7715;
 static const unsigned long long kDKPlaybackAutoPauseAction = 7716;
 
 static __weak AWEPlayVideoViewController *gDKActivePlayerVC = nil;
-static __weak AWEDPlayerViewController_Merge *gDKActiveMergeVC = nil;
-static NSString *gDKActivePlayerAwemeID = nil;
-static BOOL gDKManualPaused = NO;
-static BOOL gDKProgrammaticPause = NO;
 static BOOL gDKAppBackgrounded = NO;
 static BOOL gDKAudioInterrupted = NO;
 static char kDKLastResumedAwemeKey;
@@ -283,9 +279,11 @@ static UIViewController *DKPBInteractionControllerForPlayerVC(AWEPlayVideoViewCo
     return nil;
 }
 
-static DKSmartPlaybackGuardReason DKPBCurrentGuards(UIViewController *interactionVC) {
+static DKSmartPlaybackGuardReason DKPBCurrentGuards(UIViewController *interactionVC, UIViewController *player) {
     DKSmartPlaybackGuardReason guards = DKSmartPlaybackGuardNone;
-    if (gDKManualPaused) guards |= DKSmartPlaybackGuardManualPause;
+    if (DKFilterBool(player, @selector(isPausedByUserClick)) || DKFilterBool(player, @selector(pauseBySingleClick))) {
+        guards |= DKSmartPlaybackGuardManualPause;
+    }
     if (gDKAppBackgrounded || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
         guards |= DKSmartPlaybackGuardAppBackgrounded;
     }
@@ -478,16 +476,16 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
 - (void)setModel:(id)model {
     NSString *oldID = DKVideoQualityAwemeID(DKFilterObject(self, @selector(model)));
     NSString *newID = DKVideoQualityAwemeID(model);
-    if (oldID.length && ![oldID isEqualToString:newID]) {
+    BOOL changed = oldID.length && ![oldID isEqualToString:newID];
+    if (changed) {
         if (gDKDoublePlayer == self) { gDKDoublePlayer = nil; gDKStillDouble = NO; }
         DKPBReleaseSpeed(self);
     }
     objc_setAssociatedObject(self, &kDKObservedSpeedWork, newID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (oldID.length && newID.length && ![oldID isEqualToString:newID]) {
+    if (changed) {
         objc_setAssociatedObject(self, &kDKLastResumedAwemeKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         if (self == gDKActivePlayerVC) {
-            gDKManualPaused = NO;
-            [[DKSmartPlaybackEngine shared] flushProgressStore];
+            [[DKSmartPlaybackEngine shared].progressStore requestFlush];
             [[DKFeedPagingArbiter shared] cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
                                                          awemeID:oldID
                                                           reason:DKFeedPagingStopReasonStaleSession
@@ -498,7 +496,6 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
     DKPBRefreshSeekCapability(self);
     if (self.viewIfLoaded.window) {
         gDKActivePlayerVC = self;
-        gDKActivePlayerAwemeID = [newID copy];
         DKPBApplyCurrentSpeedForVC(self, model, @"自动应用：作品绑定");
         DKPBMaybeResumeProgressForVC(self, model);
     }
@@ -513,14 +510,7 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
     id model = DKFilterObject(self, @selector(model));
     NSString *awemeID = DKVideoQualityAwemeID(model);
     objc_setAssociatedObject(self, &kDKObservedSpeedWork, awemeID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (gDKActivePlayerVC != self || (awemeID.length && ![awemeID isEqualToString:gDKActivePlayerAwemeID])) {
-        gDKManualPaused = NO;
-    }
     gDKActivePlayerVC = self;
-    gDKActivePlayerAwemeID = [awemeID copy];
-    if (DKFilterIsClass(self.parentViewController, @"AWEDPlayerViewController_Merge")) {
-        gDKActiveMergeVC = (AWEDPlayerViewController_Merge *)self.parentViewController;
-    }
     DKPBRefreshSeekCapability(self);
     DKPBApplyCurrentSpeedForVC(self, model, @"自动应用：页面显示");
     DKPBMaybeResumeProgressForVC(self, model);
@@ -534,7 +524,7 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
         DKPBReleaseSpeed(self);
     }
     if (self == gDKActivePlayerVC) {
-        [[DKSmartPlaybackEngine shared] flushProgressStore];
+        [[DKSmartPlaybackEngine shared].progressStore requestFlush];
         [[DKFeedPagingArbiter shared] notifyPageDisappeared];
     }
     %orig;
@@ -633,7 +623,7 @@ static void DKPBObserveHostRate(AWEPlayVideoViewController *vc, double rate, BOO
     BOOL isLive = DKFilterIsLive(model);
     BOOL isPhoto = DKAwemeIsPhotoPost(model);
     BOOL isSpecial = DKFilterSpecialCard(model, NULL) || DKFilterIsArticle(model);
-    DKSmartPlaybackGuardReason guards = DKPBCurrentGuards(interactionVC);
+    DKSmartPlaybackGuardReason guards = DKPBCurrentGuards(interactionVC, self.parentViewController);
 
     DKSmartPlaybackEndDecision *decision = [engine evaluatePlaybackEndedForAwemeID:awemeID
                                                                              scene:scene
@@ -651,31 +641,12 @@ static void DKPBObserveHostRate(AWEPlayVideoViewController *vc, double rate, BOO
                 AWEDPlayerViewController_Merge *strongMerge = weakMerge;
                 if (!strongMerge || DKCommentFullPanelOnScreen()) return;
                 if (capturedID.length && ![DKVideoQualityAwemeID(strongMerge.model) isEqualToString:capturedID]) return;
-                gDKProgrammaticPause = YES;
-                @try { [strongMerge pause]; } @finally { gDKProgrammaticPause = NO; }
+                [strongMerge pause];
             });
         }
     } else if (decision.action == DKSmartPlaybackEndActionScheduleAutoNext && decision.pagingTicket) {
         DKFeedPagingScheduleExecution(decision.pagingTicket, interactionVC, nil);
     }
-}
-%end
-%end
-
-%group DKSmartPlaybackMergePauseHooks
-%hook AWEDPlayerViewController_Merge
-- (void)pause {
-    if (!gDKProgrammaticPause && self.viewIfLoaded.window && !DKCommentFullPanelOnScreen()) {
-        gDKManualPaused = YES;
-        [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonUserCancelled resetConsecutiveSkips:NO];
-    }
-    %orig;
-}
-- (void)play {
-    if (self.viewIfLoaded.window) {
-        gDKManualPaused = NO;
-    }
-    %orig;
 }
 %end
 %end
@@ -853,13 +824,6 @@ static NSArray *DKPBLongPressItems(id aweme, id panel, NSString **signatureOut) 
             %init(DKSmartPlaybackLoopHooks);
         }
     }
-    Class mergeVC = NSClassFromString(@"AWEDPlayerViewController_Merge");
-    if (mergeVC
-        && DKFilterMethod(mergeVC, @selector(pause), "v", @[])
-        && DKFilterMethod(mergeVC, @selector(play), "v", @[])) {
-        %init(DKSmartPlaybackMergePauseHooks);
-    }
-
     // 监听前后台、退出与音频中断：立即暂停自动化、落盘进度记忆并作废旧翻页任务。
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue

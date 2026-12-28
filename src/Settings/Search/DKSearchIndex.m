@@ -98,12 +98,13 @@ static BOOL DKSearchSubsequence(NSString *query, NSString *field) {
     return YES;
 }
 
+enum { kDKSearchLooseFieldLimit = 24 };
+
 // query 的字符是否都出现在 field 里（不要求顺序），用于「图片评论」这类语序打乱的输入。
 static BOOL DKSearchContainsAllChars(NSString *query, NSString *field) {
     NSUInteger queryLength = query.length, fieldLength = field.length;
     if (queryLength == 0 || fieldLength < queryLength) return NO;
-    BOOL *used = calloc(fieldLength, sizeof(BOOL));
-    if (!used) return NO;
+    BOOL used[kDKSearchLooseFieldLimit] = {0};
     BOOL all = YES;
     for (NSUInteger q = 0; q < queryLength && all; q++) {
         unichar target = [query characterAtIndex:q];
@@ -118,67 +119,30 @@ static BOOL DKSearchContainsAllChars(NSString *query, NSString *field) {
         }
         if (!found) all = NO;
     }
-    free(used);
     return all;
 }
 
-// 有界编辑距离，超过 limit 立即返回 limit + 1。
-static NSUInteger DKSearchEditDistance(NSString *a, NSString *b, NSUInteger limit) {
-    NSUInteger lengthA = a.length, lengthB = b.length;
-    NSUInteger diff = lengthA > lengthB ? lengthA - lengthB : lengthB - lengthA;
-    if (diff > limit) return limit + 1;
-    NSUInteger *previous = calloc(lengthB + 1, sizeof(NSUInteger));
-    NSUInteger *current = calloc(lengthB + 1, sizeof(NSUInteger));
-    if (!previous || !current) {
-        free(previous);
-        free(current);
-        return limit + 1;
-    }
-    for (NSUInteger column = 0; column <= lengthB; column++) previous[column] = column;
-    NSUInteger distance = limit + 1;
-    for (NSUInteger row = 1; row <= lengthA; row++) {
-        current[0] = row;
-        NSUInteger rowMin = current[0];
-        unichar left = [a characterAtIndex:row - 1];
-        for (NSUInteger column = 1; column <= lengthB; column++) {
-            unichar right = [b characterAtIndex:column - 1];
-            NSUInteger cost = (left == right) ? 0 : 1;
-            NSUInteger value = MIN(MIN(previous[column] + 1, current[column - 1] + 1), previous[column - 1] + cost);
-            current[column] = value;
-            rowMin = MIN(rowMin, value);
-        }
-        if (rowMin > limit) {
-            free(previous);
-            free(current);
-            return limit + 1;
-        }
-        NSUInteger *swap = previous;
-        previous = current;
-        current = swap;
-    }
-    distance = previous[lengthB];
-    free(previous);
-    free(current);
-    return distance;
-}
-
-// 英数输入的容错：字段里任一与 query 等长的窗口差一个字符即算命中。
+// 只比较等长窗口与末尾短一字的窗口，允许一次替换或删除。无需创建子串和距离矩阵。
 static BOOL DKSearchApproximate(NSString *query, NSString *field) {
-    if (query.length < 4) return NO;
-    if (![query canBeConvertedToEncoding:NSASCIIStringEncoding]) return NO;
-    if (field.length + 1 < query.length) return NO;
-    NSUInteger width = query.length;
-    for (NSUInteger start = 0; start < field.length; start++) {
-        NSUInteger length = MIN(width, field.length - start);
-        if (length + 1 < width) break;
-        NSString *window = [field substringWithRange:NSMakeRange(start, length)];
-        if (DKSearchEditDistance(query, window, 1) <= 1) return YES;
+    NSUInteger width = query.length, length = field.length;
+    if (width < 4 || width > length + 1 || ![query canBeConvertedToEncoding:NSASCIIStringEncoding]) return NO;
+    unichar q[kDKSearchLooseFieldLimit + 1], f[kDKSearchLooseFieldLimit];
+    [query getCharacters:q range:NSMakeRange(0, width)];
+    [field getCharacters:f range:NSMakeRange(0, length)];
+    for (NSUInteger start = 0; start + width <= length + 1; start++) {
+        BOOL shorter = start + width > length;
+        NSUInteger i = 0, j = start;
+        while (i < width && j < length && q[i] == f[j]) { i++; j++; }
+        if (i == width) return YES;
+        i++;
+        if (!shorter) j++;
+        while (i < width && q[i] == f[j]) { i++; j++; }
+        if (i == width) return YES;
     }
     return NO;
 }
 
 // 0–1 的匹配档位。长字段（如 ⓘ 说明）只认精确、前缀与连续子串，避免子序列在长句里乱命中。
-static const NSUInteger kDKSearchLooseFieldLimit = 24;
 
 static CGFloat DKSearchLevel(NSString *query, NSString *field) {
     if (query.length == 0 || field.length == 0) return 0;
@@ -243,8 +207,9 @@ static CGFloat DKSearchScoreEntry(DKSearchEntry *entry, NSArray<NSString *> *tok
         total += best;
     }
     CGFloat score = total / (CGFloat)tokens.count;
-    NSString *compactTitle = DKSearchNormalize(entry.title);
-    score += 0.04 * (1.0 - MIN(1.0, (CGFloat)compactTitle.length / 20.0));
+    DKSearchField *first = entry.fields.firstObject;
+    NSUInteger titleLength = first.isTitle ? first.text.length : 0;
+    score += 0.04 * (1.0 - MIN(1.0, (CGFloat)titleLength / 20.0));
     if (entry.isPageEntry) score -= 0.005;                 // 同分时设置行优于子页入口
     return score;
 }

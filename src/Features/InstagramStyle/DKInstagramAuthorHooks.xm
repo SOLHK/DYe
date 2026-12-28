@@ -24,7 +24,6 @@
 #import "DKPlaybackCleanRules.h"
 #import "DKKeys.h"
 #import "DKProgressOffset.h"
-#import "DKRefreshRateCoordinator.h"
 #import "DKVideoFeedTable.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKSmartCleanChrome.h"
@@ -43,7 +42,6 @@ static NSString *const kDKInsRelatedOwner = @"ins.related";
 static NSString *const kDKInsLeftStackOpacityHoldKey = @"DYe.insAuthorLeftHold";
 static NSString *const kDKInsRelatedOpacityHoldKey = @"DYe.insRelatedHold";
 static char kDKInsAuthorViewKey;
-static char kDKInsAuthorProgressAnchorKey;
 static char kDKInsLeftStackOwnerVCKey;
 static char kDKInsLeftStackMaskKey;
 static char kDKInsBottomStackOwnerVCKey;
@@ -1120,14 +1118,12 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
         CGFloat storyBottom = DKDetailStoryAuthorBottom(root, storyLimit, persistAnchor);
         if (isfinite(storyBottom)) targetBottom = storyBottom;
     }
-    NSValue *last = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
-    CGPoint anchor = last.CGPointValue;
+    CGPoint anchor = card.progressAnchor;
     if (targetBottom > h * 0.35 && targetBottom <= h + 110.0) {
-        if (persistAnchor && (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001)) {
-            objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
-                                     [NSValue valueWithCGPoint:CGPointMake(h, targetBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (persistAnchor && (anchor.x != h || fabs(anchor.y - targetBottom) > 0.001)) {
+            card.progressAnchor = CGPointMake(h, targetBottom);
         }
-    } else if (last && fabs(anchor.x - h) < 2.0) {
+    } else if (anchor.x > 0.0 && fabs(anchor.x - h) < 2.0) {
         targetBottom = anchor.y;
     } else {
         BOOL fillsWindow = root.window && h >= CGRectGetHeight(root.window.bounds) - 2.0;
@@ -1146,7 +1142,6 @@ static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *v
                                              CGFloat explicitDockTop,
                                              BOOL fromProgressSync);
 
-static char kDKInsAuthorLastAvatarTopKey;
 static char kDKInsAuthorLastSyncedItemKey;
 static BOOL gDKInsAuthorNotifyingProgress = NO;
 
@@ -1226,9 +1221,8 @@ static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *v
     [CATransaction commit];
 
     CGFloat newTop = CGRectGetMinY(targetFrame);
-    NSNumber *prevTopNum = objc_getAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey);
-    if (!prevTopNum || fabs(prevTopNum.doubleValue - newTop) > 0.25) {
-        objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey, @(newTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (fabs(card.lastAvatarTop - newTop) > 0.25) {
+        card.lastAvatarTop = newTop;
         // 若本次布局已由 DKProgressOffsetSyncDock 同帧传入 dockTop 协同解算，右侧按钮已与 avatarTop 同步对齐，跳过二次回调消除双倍布局开销
         if (!fromProgressSync && !gDKInsAuthorNotifyingProgress && vc.view.window) {
             gDKInsAuthorNotifyingProgress = YES;
@@ -1281,9 +1275,7 @@ void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFlo
     if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
 }
 
-CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, CGFloat dockTop,
-                                                        BOOL animated, CGFloat omega0, CGFloat zeta,
-                                                        CGFloat initialVelocity, CGFloat duration) {
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
     if (!isfinite(dockTop) || !DKInstagramAuthorOverlayActive()
         || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
@@ -1313,42 +1305,13 @@ CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, 
     CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
     CGFloat liveAvatarTop = clampedBottom - cardSize.height;
     CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
-    CALayer *cardLayer = card.layer;
-    CGFloat startY = (animated && [cardLayer animationForKey:@"DYe.tt.hudDock"] && cardLayer.presentationLayer)
-        ? cardLayer.presentationLayer.position.y
-        : card.center.y;
-    if (fabs(card.center.y - targetCenterY) <= 0.04
-        && fabs(startY - targetCenterY) <= 0.04
-        && objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey) != nil) {
-        return liveAvatarTop;
-    }
-    [cardLayer removeAnimationForKey:@"position"];
-    [cardLayer removeAnimationForKey:@"DYe.tt.hudDock"];
-    card.center = CGPointMake(card.center.x, targetCenterY);
-    if (animated && card.window && !UIAccessibilityIsReduceMotionEnabled()
-        && fabs(startY - targetCenterY) > 0.05 && omega0 > 1.0) {
-        CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"position.y"];
-        spring.additive = YES;
-        spring.mass = 1.0;
-        spring.stiffness = omega0 * omega0;
-        spring.damping = 2.0 * zeta * omega0;
-        spring.initialVelocity = initialVelocity;
-        spring.fromValue = @(startY - targetCenterY);
-        spring.toValue = @0.0;
-        spring.duration = MAX(duration, spring.settlingDuration);
-        spring.fillMode = kCAFillModeBackwards;
-        DKRefreshRateConfigureAnimation(spring, card.window.windowScene.screen);
-        [cardLayer addAnimation:spring forKey:@"DYe.tt.hudDock"];
-    }
-    objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
-                             [NSValue valueWithCGPoint:CGPointMake(rootH, clampedBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey,
-                             @(liveAvatarTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGPoint center = card.center;
+    if (fabs(center.y - targetCenterY) <= 0.04 && card.progressAnchor.x > 0.0) return liveAvatarTop;
+    [card.layer removeAnimationForKey:@"position"];
+    card.center = CGPointMake(center.x, targetCenterY);
+    card.progressAnchor = CGPointMake(rootH, clampedBottom);
+    card.lastAvatarTop = liveAvatarTop;
     return liveAvatarTop;
-}
-
-CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
-    return DKInstagramAuthorSyncLiveDockTopAnimatedForPage(page, dockTop, NO, 0.0, 0.0, 0.0, 0.0);
 }
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card,
@@ -1526,7 +1489,13 @@ void DKInstagramAuthorOverlayRefresh(void) {
         if (c) objc_setAssociatedObject(c, &kDKInsAuthorLastSyncedItemKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         DKInsSyncAuthorOverlay(vc, YES);
     }
+    DKInstagramCommentAppearanceRefresh();
+}
+
+void DKInstagramCommentAppearanceRefresh(void) {
     for (UIViewController *cvc in gInsActiveCommentVCs.allObjects) {
+        // 切换玻璃材质时系统 trait 可以不变，需要按当前面板重新确认标题文字颜色。
+        objc_setAssociatedObject(cvc, &kDKInsCommentCachedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncCommentSheetChrome(cvc);
         DKInsSyncCommentCaptionHeader(cvc);
     }

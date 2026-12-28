@@ -63,7 +63,7 @@
 @end
 
 @interface AWEProfileWaterfallHelper : NSObject
-- (CGFloat)calculateCellHeight:(NSInteger)style model:(AWEAwemeModel *)model cellWidth:(CGFloat)width
+- (CGFloat)calculateCellHeight:(NSUInteger)style model:(AWEAwemeModel *)model cellWidth:(CGFloat)width
                        isMine:(BOOL)mine interactionTopPadding:(CGFloat)padding
        forceHiddenInteraction:(BOOL)hidden profileTabType:(NSInteger)tabType;
 @end

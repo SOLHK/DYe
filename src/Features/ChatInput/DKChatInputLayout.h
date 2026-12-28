@@ -76,7 +76,7 @@ BOOL DKChatBubbleHasDarkSolidBacking(UIView *label);
 /// 将实色暗底气泡内的 IESIMTextKitLabel / UILabel 深色文字与异步图层重映射为高对比亮白文字（不影响粉色/彩色皮肤与蓝底气泡）。
 void DKChatSyncDarkBubbleLabel(UIView *label, BOOL restoreOnly);
 void DKChatSyncDarkBubbleSubtree(UIView *root, BOOL restoreOnly);
-CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage);
+id DKChatBubbleLayerContents(CALayer *layer, id contents, BOOL dark);
 
 #ifdef __cplusplus
 }

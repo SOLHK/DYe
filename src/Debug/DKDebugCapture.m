@@ -152,11 +152,6 @@ UIViewController *DKDebugTopPresenter(UIWindow *window) {
 
 #pragma mark - 页面快照
 
-static BOOL DKLayerIsNotable(CALayer *layer) {
-    if (!layer) return NO;
-    return YES;
-}
-
 static NSDictionary *DKLayerInfo(CALayer *layer) {
     if (!layer) return @{};
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:20];
