@@ -1011,6 +1011,8 @@ typedef struct {
     double recentDy;         // Decayed recent vertical travel (pt) guarding against thumb lift-off velocity inversion
     double lastSampleTime;   // Touch timestamp, independent of display-link cadence
     double sampleInterval;   // Only for a continuing vertical stroke
+    double dragFrameInterval; // Last regular display interval, independent of touch delivery
+    double pendingReverse;    // Short reversal awaiting presentation or lift-off
     double releaseTime;      // Current position on the compositor's release timeline
     double overDragAccum;    // Raw boundary over-pull accumulator (mapped asymptotically via tanh to targetDeform)
     int dragging;            // 1 while finger is actively driving continuous progress
@@ -1114,6 +1116,7 @@ static inline void DKTikTokContinuousBeginDrag(DKTikTokContinuousState *st, doub
     st->startWindowY = y0;
     st->lastWindowY = y0;
     st->lastSampleTime = st->sampleInterval = st->releaseTime = 0.0;
+    st->dragFrameInterval = st->pendingReverse = 0.0;
     st->lastVelY = 0.0;
     st->recentDy = 0.0;
     st->overDragAccum = 0.0;
@@ -1162,8 +1165,16 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
     double deltaP = (-dy) / stroke;
     // A fast stroke may have queued more travel than the display has shown.
     // On reversal start at the visible pose instead of unwinding that travel.
-    if (deltaP * (st->targetProgress - st->progress) < 0.0 && dy * st->recentDy > 0.0)
-        st->targetProgress = st->progress;
+    // Keep the previous destination for lift-off jitter until a frame actually
+    // presents the reversal. A small turn while still dragging must not wait
+    // for the release velocity filter to forget the previous stroke.
+    if (st->pendingReverse * deltaP > 0.0)
+        st->targetProgress = DKTikTokClamp(st->progress + st->pendingReverse, 0.0, 1.0);
+    st->pendingReverse = 0.0;
+    if (deltaP * (st->targetProgress - st->progress) < 0.0) {
+        if (dy * st->recentDy > 0.0) st->targetProgress = st->progress;
+        else st->pendingReverse = deltaP;
+    }
     double rawNext = st->targetProgress + deltaP;
 
     if (rawNext > 1.0) {
@@ -1335,6 +1346,16 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
     if (dt > 0.05) dt = 0.05;
 
     if (st->dragging) {
+        if (!st->horizontalWake) {
+            // A missed refresh did not present intermediate positions. Use one
+            // normal tick for both travel and flex instead of a catch-up jump.
+            if (dt >= 1.0 / 120.0 - 0.001 && dt <= 1.0 / 60.0 + 0.001) st->dragFrameInterval = dt;
+            else if (dt >= 0.025 && st->dragFrameInterval > 0.0) dt = st->dragFrameInterval;
+            if (st->pendingReverse != 0.0) {
+                st->targetProgress = DKTikTokClamp(st->progress + st->pendingReverse, 0.0, 1.0);
+                st->pendingReverse = 0.0;
+            }
+        }
         double next = st->targetProgress;
         if (st->sampleInterval >= dt * 1.75 && st->sampleInterval <= dt * 2.25
             && (next - st->progress) * st->recentDy < 0.0 && next > 0.0 && next < 1.0) {

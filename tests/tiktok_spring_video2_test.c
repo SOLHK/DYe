@@ -733,7 +733,47 @@ static void test_endpoint_handoffs(void) {
     }
 }
 
+// Alternating pulls across a page edge in the 3.4.6 trace. The display
+// callback caps elapsed time at 1/30 s before passing it to the Dock.
+static void test_drag_across_delayed_frames(void) {
+    const double gaps[] = {0.051758, 0.048340, 0.060400, 0.052247, 0.064582};
+    for (int hz = 60; hz <= 120; hz += 60) {
+        const double dt = 1.0 / hz;
+        for (int start = 0; start <= 1; ++start) {
+            int dir = start ? 1 : -1;
+            DKTikTokContinuousState s;
+            DKTikTokContinuousReset(&s, start);
+            s.progress = 0.5;
+            DKTikTokContinuousBeginDrag(&s, 500);
+            double t = 1.0;
+            for (int i = 0; i < 5; ++i) {
+                DKTikTokContinuousSampleDrag(&s, 0, s.lastWindowY + dir * 3, dir * 360, t);
+                DKTikTokContinuousDisplayStep(&s, dt, t);
+                double visible = s.progress;
+                t += gaps[i];
+                DKTikTokContinuousSampleDrag(&s, 0, s.lastWindowY + dir * 36, dir * 700, t);
+                DKTikTokContinuousDisplayStep(&s, fmin(gaps[i], 1.0 / 30), t);
+                expect_near(s.progress, visible - dir * 9 * dt, 1e-8,
+                            "late drag advances by one display interval");
+                visible = s.progress;
+                t += dt;
+                DKTikTokContinuousSampleDrag(&s, 0, s.lastWindowY - dir * 2, -dir * 180, t);
+                if (i % 2) {
+                    t += dt * 0.5;
+                    DKTikTokContinuousSampleDrag(&s, 0, s.lastWindowY - dir * 2, -dir * 180, t);
+                }
+                DKTikTokContinuousDisplayStep(&s, dt, t);
+                expect_near(s.progress, visible + dir * (i % 2 ? .04 : .02), 1e-8,
+                            "small reversal cancels unshown travel on first displayed frame");
+                dir = -dir;
+                t += dt;
+            }
+        }
+    }
+}
+
 int main(void) {
+    test_drag_across_delayed_frames();
     test_endpoint_handoffs();
     test_sampled_drag_and_release();
     test_video2_spring_calibration_and_symmetry();

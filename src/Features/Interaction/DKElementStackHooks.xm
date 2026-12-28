@@ -135,7 +135,8 @@ static NSHashTable<AWEElementStackView *> *gDKActiveLayoutStacks = nil;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
         [stack setNeedsLayout];
-        DKProgressOffsetStackDidLayout(stack);
+        if (![gDKActiveLayoutStacks containsObject:(AWEElementStackView *)stack])
+            DKProgressOffsetRowDidLayout(stack);
     }
 }
 
@@ -145,7 +146,8 @@ static NSHashTable<AWEElementStackView *> *gDKActiveLayoutStacks = nil;
     if (!changed) return;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
-        DKProgressOffsetStackDidLayout(stack);
+        if (![gDKActiveLayoutStacks containsObject:(AWEElementStackView *)stack])
+            DKProgressOffsetRowDidLayout(stack);
     }
 }
 
@@ -156,7 +158,8 @@ static NSHashTable<AWEElementStackView *> *gDKActiveLayoutStacks = nil;
     if (wasVisible == nowVisible) return;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
-        DKProgressOffsetStackDidLayout(stack);
+        if (![gDKActiveLayoutStacks containsObject:(AWEElementStackView *)stack])
+            DKProgressOffsetRowDidLayout(stack);
     }
 }
 

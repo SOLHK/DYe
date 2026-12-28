@@ -49,7 +49,6 @@
     DKInsPrepareRightRail(self, YES);
     DKInsSyncScrimForInteraction(self);
     DKProgressOffsetHandlePageContentBind(self, NO);
-    DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 %end
 %end

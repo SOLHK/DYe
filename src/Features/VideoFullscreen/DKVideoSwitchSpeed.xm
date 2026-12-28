@@ -501,13 +501,13 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         CFRunLoopWakeUp(CFRunLoopGetMain());
     }
 
-    // 第 0 帧直连 GPU RenderServer：在松手/启动当帧即刻预挂载目标视频 Cell 并提交 bounds.origin.y 硬件动画，
-    // 彻底根除滑行第 2~3 帧才首次出队实例化新视频 Cell 导致的起手顿挫！
+    // 松手时只接管已挂载的页面。目标尚未挂载时由真实滚动帧接续，
+    // 避免额外写入 1pt 偏移并强制整表布局。程序发起的跳页仍需预挂载。
     if (table.window && fabs(destY - startY) > 1.5) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [self interpolateMountedRowsInTable:table];
-        if (!_layerAnimating && _transitionGeneration == gen
+        if (isProgrammatic && !_layerAnimating && _transitionGeneration == gen
             && (![table respondsToSelector:@selector(inUpdating)] || !table.inUpdating)) {
             CGFloat nudgeY = startY + (destY > startY ? 1.0 : -1.0);
             _internalExpectedY = nudgeY;

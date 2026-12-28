@@ -1557,8 +1557,9 @@ static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecor
     if (root.hidden || root.alpha <= 0.01 || CGRectIsEmpty(root.bounds)) return NO;
     CGRect inWindow = [root convertRect:root.bounds toView:window];
     if (!CGRectIsEmpty(CGRectIntersection(inWindow, window.bounds))) return YES;
-    // 自定义翻页最后 32pt 会把目标页后面一条也纳入预热区，留到落位后再测量。
-    return !DKVideoSwitchSpeedIsAnimatingTable(record.table)
+    // 首页临界点会反复切换相邻 cell，完全离屏的 HUD 留给空闲预热。
+    return ![record.table isKindOfClass:%c(AWEFeedTableView)]
+        && !DKVideoSwitchSpeedIsAnimatingTable(record.table)
         && !CGRectIsEmpty(CGRectIntersection(inWindow, CGRectInset(window.bounds, 0.0, -32.0)));
 }
 
@@ -1646,8 +1647,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
             CGRect cachedActiveBand = CGRectZero;
             BOOL cachedTableValid = NO;
             BOOL insAuthorActive = DKInstagramAuthorOverlayActive();
-            CGFloat progressManual = DKAdjustValue(DKKeyProgressOffset);
-            CGFloat storyManual = DKAdjustValue(DKKeyStoryIndicatorOffset);
+            CGFloat progressManual = NAN, storyManual = NAN;
 
             for (UIView *root in gDKProgressDockRoots) {
                 DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
@@ -1689,7 +1689,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                     }
                     if (cachedTableValid) {
                         cachedViewport = [table convertRect:table.bounds toView:window];
-                        cachedActiveBand = CGRectInset(table.bounds, 0.0, -64.0);
+                        cachedActiveBand = table.bounds;
                     }
                 }
                 if (!cachedTableValid || CGRectGetWidth(cachedViewport) <= 0.0) continue;
@@ -1727,6 +1727,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                     AWEStoryProgressContainerView *story = record.storyIndicator;
                     if (story && story.superview == root && !CGRectIsEmpty(record.storyLine)) {
                         CGRect visibleLine = [story convertRect:record.storyLine toView:root];
+                        if (!isfinite(storyManual)) storyManual = DKAdjustValue(DKKeyStoryIndicatorOffset);
                         CGFloat nativeBottom = CGRectGetMaxY(visibleLine) - DKAdjustDockTranslation(story) + storyManual;
                         DKProgressDockGeometry geometry = DKProgressDockSolve(
                             nativeBottom, visibleLine.size.height, dockTop, upper, storyManual, 0.0);
@@ -1744,6 +1745,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                     }
                     if (slider && !CGRectIsEmpty(slider.bounds)) {
                         CGRect track = [slider convertRect:slider.bounds toView:root];
+                        if (!isfinite(progressManual)) progressManual = DKAdjustValue(DKKeyProgressOffset);
                         DKProgressDockGeometry geometry = DKProgressDockSolve(
                             record.nativeTrackBottom, CGRectGetHeight(track), dockTop, upper, progressManual, 0.0);
                         if (geometry.valid) {
@@ -2032,10 +2034,19 @@ static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *
 // table delegate during one swipe. Reuse a completed, clean layout (or an already
 // normalized moving overhang stamp) instead of re-measuring 5-6 times in one frame.
 static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *root, NSString *itemID) {
-    if (!record.managed || record.inHostTemporaryOffset) return NO;
+    if (!record.managed || record.inHostTemporaryOffset || record.deferredDockSync) return NO;
     if (!itemID.length || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) return NO;
-    if (DKProgressDockOriginsChanged(record, record.leftStack, record.rightStack, record.relatedStack)) return NO;
-    if (record.hasMeasuredGeometry && !record.deferredDockSync
+    AWEPlayInteractionViewController *page = record.page;
+    UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
+    UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
+    UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
+    if (DKProgressDockInsMasksLeftStack(left)) left = nil;
+    if (left != record.leftStack || right != record.rightStack || related != record.relatedStack
+        || DKProgressDockOriginsChanged(record, left, right, related)) return NO;
+    if (record.hasMeasuredGeometry
+        && fabs(CGRectGetHeight(left.bounds) - record.measuredLeftHeight) <= 0.5
+        && fabs(CGRectGetHeight(right.bounds) - record.measuredRightHeight) <= 0.5
+        && fabs(CGRectGetHeight(related.bounds) - record.measuredRelatedHeight) <= 0.5
         && !record.needsTextMeasurement && !record.deferredTextMeasurement
         && record.dirtyLanes == DKFeedDockLaneNone
         && [itemID isEqualToString:record.itemID]) {
@@ -2044,7 +2055,10 @@ static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *r
     if (DKProgressTableInMotion(record.table)
         && record.hasNormalizedOverhangStamp
         && isfinite(record.nativeUpperBottom)
-        && [itemID isEqualToString:record.normalizedOverhangItemID]) {
+        && [itemID isEqualToString:record.normalizedOverhangItemID]
+        && fabs(CGRectGetHeight(left.bounds) - record.normalizedLeftHeight) <= 0.5
+        && fabs(CGRectGetHeight(right.bounds) - record.normalizedRightHeight) <= 0.5
+        && fabs(CGRectGetHeight(related.bounds) - record.normalizedRelatedHeight) <= 0.5) {
         return YES;
     }
     return NO;
@@ -2060,12 +2074,14 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
     DKProgressDockRecord *record = DKProgressDockRegister(interaction);
     if (!record) return;
     if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
-    if (record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
+    if (DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)
+        || ([record.table isKindOfClass:%c(AWEFeedTableView)]
+            && DKProgressTableInMotion(record.table) && !DKProgressOffsetRootActiveOnScreen(root, record))) {
         record.deferredDockSync = YES;
         return;
     }
     NSString *curID = DKProgressDockItemID(interaction);
-    if (DKProgressCanReuseMovingPage(record, root, curID)) return;
+    if (DKProgressTableInMotion(record.table) && DKProgressCanReuseMovingPage(record, root, curID)) return;
     BOOL idChanged = (curID.length && record.itemID.length && ![curID isEqualToString:record.itemID]);
     if (!record.hasMeasuredGeometry || idChanged || record.dirtyLanes != DKFeedDockLaneNone
         || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
@@ -2175,9 +2191,18 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     if (record.inHostTemporaryOffset && record.hasMeasuredGeometry) return;
     // Every child layout also notifies its stack. Carry a single dirty
     // measurement across intermediate cells until the landing enters range.
+    DKFeedDockLaneMask laneBit = related ? DKFeedDockLaneRelated : (info ? DKFeedDockLaneLeft : DKFeedDockLaneRight);
     if (DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
         record.needsTextMeasurement = YES;
         record.dirtyLanes = DKFeedDockLaneAll;
+        record.deferredDockSync = YES;
+        return;
+    }
+    BOOL movingFeed = DKProgressTableInMotion(record.table) && [record.table isKindOfClass:%c(AWEFeedTableView)];
+    if (movingFeed && !DKProgressOffsetRootActiveOnScreen(page.viewIfLoaded, record)) {
+        // 离屏复用会逐行更新内容。保留变动的栈，入屏时按最终状态测量一次。
+        record.dirtyLanes = (DKFeedDockLaneMask)(record.dirtyLanes | laneBit);
+        record.needsTextMeasurement = YES;
         record.deferredDockSync = YES;
         return;
     }
@@ -2216,9 +2241,8 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
             }
         }
     }
-    DKFeedDockLaneMask laneBit = related ? DKFeedDockLaneRelated : (info ? DKFeedDockLaneLeft : DKFeedDockLaneRight);
     record.dirtyLanes = (DKFeedDockLaneMask)(record.dirtyLanes | laneBit);
-    if (record.table && !DKProgressOffsetRootActiveOnScreen(page.viewIfLoaded, record)) {
+    if (!movingFeed && record.table && !DKProgressOffsetRootActiveOnScreen(page.viewIfLoaded, record)) {
         record.needsTextMeasurement = YES;
         record.deferredDockSync = YES;
         DKProgressOffsetScheduleIdlePrewarm();
@@ -2809,6 +2833,11 @@ void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *pag
     }
     if (!page || !page.isViewLoaded || gDKProgressDockRefreshing) return;
     UIView *root = page.view;
+    // willDisplay 只按宿主更新后的布局同步一次。setModel 仍负责使旧作品缓存失效。
+    if (!forceRemeasure && root.window) {
+        DKProgressOffsetPreparePageBeforeDisplay(page);
+        return;
+    }
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     if (!record) return;
     if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
@@ -2838,8 +2867,8 @@ void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *pag
             record.hasMeasuredGeometry = NO;
         }
     }
-    BOOL activeOnScreen = root.window && (!record.table || DKProgressOffsetRootActiveOnScreen(root, record));
     if (forceRemeasure) {
+        BOOL activeOnScreen = root.window && (!record.table || DKProgressOffsetRootActiveOnScreen(root, record));
         // setModel: 在列表预取与滑动复用路径中同步触发，此时 AutoLayout 尚未落定；
         // 离屏或正在滑动时不立即同步 layoutIfNeeded + 全量 TextKit 测量，避免切视频途中卡顿顿挫，
         // 离屏交由空闲 RunLoop 预热，在屏待 willDisplay / 停稳后单次精确测量。
@@ -2856,21 +2885,17 @@ void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *pag
         DKProgressOffsetSyncSinglePageNow(page, YES);
         return;
     }
-    if (activeOnScreen) {
-        DKProgressOffsetSyncSinglePageNow(page, YES);
-    } else {
-        record.deferredDockSync = YES;
-        if (!DKProgressTableInMotion(record.table) && !DKGlassTabBarFeedMotionBusy()) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            [UIView performWithoutAnimation:^{
-                DKProgressOffsetPreplaceOffscreenPage(page, record);
-            }];
-            [CATransaction commit];
-        } else {
-            DKProgressOffsetScheduleIdlePrewarm();
-        }
+    record.deferredDockSync = YES;
+    if (DKProgressDockInMotion(record)) {
+        DKProgressOffsetScheduleIdlePrewarm();
+        return;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        DKProgressOffsetPreplaceOffscreenPage(page, record);
+    }];
+    [CATransaction commit];
 }
 
 void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
@@ -3062,9 +3087,8 @@ void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
             record.needsTextMeasurement = YES;
             if (!record.hasMeasuredGeometry) record.dirtyLanes = DKFeedDockLaneAll;
         }
-        if (root.window && DKVideoSwitchSpeedIsAnimatingTable(table)
-            && !DKProgressOffsetRootActiveOnScreen(root, record)) continue;
-        // 新 Cell 进入屏幕前（原生风格与 Instagram 风格均生效）先把 HUD 钉在 873pt 并完成精确排版，彻底根除切视频时控件上跳与下坠。
+        // 未挂窗的 cell 交给 didMoveToWindow，已挂窗的离屏页在首个可见滚动帧处理。
+        if (DKProgressTableInMotion(table) && !DKProgressOffsetRootActiveOnScreen(root, record)) continue;
         if (record.page && DKProgressDockSpacingActive()) {
             if (root.window) {
                 DKProgressOffsetSyncSinglePageNow(record.page, YES);

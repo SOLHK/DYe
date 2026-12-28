@@ -195,14 +195,18 @@ static void DKAdjustWriteDockTransform(UIView *view, CGAffineTransform target) {
     if (!view) return;
     BOOL previous = gDKAdjustWritingDockTransform;
     gDKAdjustWritingDockTransform = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    // Live Dock updates already group all HUD transforms in one transaction.
+    BOOL needsTransaction = !CATransaction.disableActions;
+    if (needsTransaction) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+    }
     if (!UIView.areAnimationsEnabled) {
         view.transform = target;
     } else {
         [UIView performWithoutAnimation:^{ view.transform = target; }];
     }
-    [CATransaction commit];
+    if (needsTransaction) [CATransaction commit];
     gDKAdjustWritingDockTransform = previous;
 }
 
