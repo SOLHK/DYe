@@ -845,8 +845,9 @@ BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController *page) {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     NSNumber *x = [prefs objectForKey:kDKClearPositionX];
     NSNumber *y = [prefs objectForKey:kDKClearPositionY];
-    self.center = CGPointMake(CGRectGetMinX(area) + CGRectGetWidth(area) * (x ? x.doubleValue : 1.0),
-                              y ? CGRectGetMinY(area) + CGRectGetHeight(area) * y.doubleValue : CGRectGetMaxY(area) - 24.0);
+    CGPoint position = CGPointMake(CGRectGetMinX(area) + CGRectGetWidth(area) * (x ? x.doubleValue : 1.0),
+                                   y ? CGRectGetMinY(area) + CGRectGetHeight(area) * y.doubleValue : CGRectGetMaxY(area) - 24.0);
+    if (!CGPointEqualToPoint(self.center, position)) self.center = position;
 }
 
 - (void)applyToPage:(UIViewController *)page {
@@ -1132,12 +1133,17 @@ void DKSmartCleanQuickClearCell(UIViewController *owner, UITableViewCell *cell, 
 }
 
 void DKSmartCleanQuickClearPageDidLayout(UIViewController *page) {
-    UIViewController *owner = DKClearOwner(page) ?: DKClearFeedOwnerForView(page.viewIfLoaded);
-    UIWindow *window = page.viewIfLoaded.window ?: owner.viewIfLoaded.window;
+    UIWindow *window = page.viewIfLoaded.window;
+    UIViewController *owner = nil;
+    if (!window) {
+        owner = DKClearOwner(page) ?: DKClearFeedOwnerForView(page.viewIfLoaded);
+        window = owner.viewIfLoaded.window;
+    }
     DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
     if (!button || (!button.page && !button.feedOwner)) return;
     if (button.page == page && button.drag.state != UIGestureRecognizerStateChanged) [button placeAtSavedPosition];
     if (!button.cleared) return;
+    if (!owner) owner = DKClearOwner(page) ?: DKClearFeedOwnerForView(page.viewIfLoaded);
     UIViewController *activeOwner = button.feedOwner ?: DKClearOwner(button.page);
     if (!owner || owner != activeOwner) return;
     UIViewController *cell = DKSmartCleanAncestor(page, @"AWEFeedCellViewController");
@@ -1260,9 +1266,11 @@ BOOL DKSmartCleanIsImmersiveCoreActiveForPage(UIViewController *page) {
 
 BOOL DKSmartCleanIsImmersiveCoreActiveForView(UIView *view) {
     if (!NSThread.isMainThread || !view.window) return NO;
-    UIViewController *page = DKPlayInteractionControllerForView(view)
-        ?: [gSmartCleanWindows objectForKey:view.window].playback;
-    return DKSmartCleanIsImmersiveCoreActiveForPage(page);
+    // 只有窗口的当前播放页可能进入沉浸状态。普通布局不必逐行追溯响应链。
+    UIViewController *active = [gSmartCleanWindows objectForKey:view.window].playback;
+    if (!DKSmartCleanIsImmersiveCoreActiveForPage(active)) return NO;
+    UIViewController *owner = DKPlayInteractionControllerForView(view);
+    return !owner || owner == active;
 }
 
 static void DKSmartCleanUpdatePlayer(DKSmartCleanPageSession *session, id sender, BOOL stopped, BOOL firstFrame) {
@@ -1548,7 +1556,7 @@ DKSmartCleanRule DKSmartCleanRuleForView(UIView *view, NSString *component) {
         if (mode == DKSmartCleanModeLight || (mode == DKSmartCleanModeImmersive && DKSmartCleanIsPersistentFeedBadge(component)))
             return DKSmartCleanResolveForState(DKSmartCleanPresetSceneForRow(view), component, NO);
     }
-    BOOL coreActive = DKSmartCleanIsImmersiveCoreActiveForView(view);
+    BOOL coreActive = DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive && DKSmartCleanIsImmersiveCoreActiveForView(view);
     return DKSmartCleanResolveForState(scene, component, coreActive);
 }
 
@@ -1562,7 +1570,7 @@ DKSmartCleanRule DKSmartCleanRuleForOwnedView(UIView *view, DKSmartCleanScene sc
         DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:view.window];
         if (comment && comment != context.comment) return DKSmartCleanUnchanged();
     }
-    BOOL coreActive = DKSmartCleanIsImmersiveCoreActiveForView(view);
+    BOOL coreActive = DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive && DKSmartCleanIsImmersiveCoreActiveForView(view);
     return DKSmartCleanResolveForState(scene, component, coreActive);
 }
 

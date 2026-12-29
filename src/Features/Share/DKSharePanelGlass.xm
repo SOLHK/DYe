@@ -731,15 +731,25 @@ static UIImage *DKShareInvertMonochromeIconIfEligible(UIImage *img) {
     size_t coloredCount = 0;
     for (size_t i = 0; i < total; i++) {
         uint8_t a = buf[i * 4 + 3];
-        if (a < 16) { transparentCount++; continue; }
+        if (a < 16) transparentCount++;
+        if (a < 8) continue;
         CGFloat invA = 1.0 / (CGFloat)a;
         CGFloat r = MIN(1.0, (CGFloat)buf[i * 4 + 0] * invA);
         CGFloat g = MIN(1.0, (CGFloat)buf[i * 4 + 1] * invA);
         CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
         CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
         CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        if (chroma > 0.16) coloredCount++;
-        else if (lum < 0.48) darkNeutralCount++;
+        if (a >= 16) {
+            if (chroma > 0.16) coloredCount++;
+            else if (lum < 0.48) darkNeutralCount++;
+        }
+        if (chroma <= 0.16 && lum < 0.48) {
+            CGFloat targetLum = (lum < 0.30) ? 0.94 : 0.74;
+            uint8_t outC = (uint8_t)llround(MIN(255.0, MAX(0.0, targetLum * (CGFloat)a)));
+            buf[i * 4 + 0] = outC;
+            buf[i * 4 + 1] = outC;
+            buf[i * 4 + 2] = outC;
+        }
     }
     CGFloat transRatio = (CGFloat)transparentCount / (CGFloat)total;
     CGFloat darkRatio = (CGFloat)darkNeutralCount / (CGFloat)total;
@@ -751,23 +761,6 @@ static UIImage *DKShareInvertMonochromeIconIfEligible(UIImage *img) {
         return img;
     }
 
-    for (size_t i = 0; i < total; i++) {
-        uint8_t a = buf[i * 4 + 3];
-        if (a < 8) continue;
-        CGFloat invA = 1.0 / (CGFloat)a;
-        CGFloat r = MIN(1.0, (CGFloat)buf[i * 4 + 0] * invA);
-        CGFloat g = MIN(1.0, (CGFloat)buf[i * 4 + 1] * invA);
-        CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
-        CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
-        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        if (chroma <= 0.16 && lum < 0.48) {
-            CGFloat targetLum = (lum < 0.30) ? 0.94 : 0.74;
-            uint8_t outC = (uint8_t)llround(MIN(255.0, MAX(0.0, targetLum * (CGFloat)a)));
-            buf[i * 4 + 0] = outC;
-            buf[i * 4 + 1] = outC;
-            buf[i * 4 + 2] = outC;
-        }
-    }
     CGImageRef outCG = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
@@ -790,38 +783,28 @@ static UIImage *DKShareAdaptCircleIcon(UIImage *image, UIView *refView) {
 
 static void DKShareRestoreInkSubtree(UIView *view, NSUInteger depth) {
     if (!view || depth > 14) return;
-    if ([view isKindOfClass:UILabel.class]) {
+    if ([view isKindOfClass:UILabel.class] || [NSStringFromClass(view.class) containsString:@"YYLabel"]) {
+        // 分享联系人会在退场和主题改变前复用。只恢复本轮写入且尚未被宿主替换的内容。
         UILabel *label = (UILabel *)view;
         UIColor *origCol = objc_getAssociatedObject(label, &kShareInkOrigTextColKey);
+        NSAttributedString *origAttr = objc_getAssociatedObject(label, &kShareInkOrigAttrTextKey);
+        BOOL restoreAttr = origAttr && [label.attributedText isEqual:objc_getAssociatedObject(label, &kShareInkAppliedAttrTextKey)];
         if (origCol) {
-            label.textColor = origCol;
+            if ([label.textColor isEqual:objc_getAssociatedObject(label, &kShareInkAppliedTextColKey)]) label.textColor = origCol;
             objc_setAssociatedObject(label, &kShareInkOrigTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(label, &kShareInkAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        NSAttributedString *origAttr = objc_getAssociatedObject(label, &kShareInkOrigAttrTextKey);
         if (origAttr) {
-            label.attributedText = origAttr;
+            if (restoreAttr) label.attributedText = origAttr;
             objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    } else if ([NSStringFromClass(view.class) containsString:@"YYLabel"]) {
-        UIColor *origCol = objc_getAssociatedObject(view, &kShareInkOrigTextColKey);
-        if (origCol && [view respondsToSelector:@selector(setTextColor:)]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origCol);
-            objc_setAssociatedObject(view, &kShareInkOrigTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        NSAttributedString *origAttr = objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey);
-        if (origAttr && [view respondsToSelector:@selector(setAttributedText:)]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
-            objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     } else if ([view isKindOfClass:UIButton.class]) {
         UIButton *btn = (UIButton *)view;
         UIColor *origBtn = objc_getAssociatedObject(btn, &kShareInkOrigBtnColKey);
         if (origBtn) {
-            [btn setTitleColor:origBtn forState:UIControlStateNormal];
+            if ([[btn titleColorForState:UIControlStateNormal] isEqual:objc_getAssociatedObject(btn, &kShareInkAppliedBtnColKey)])
+                [btn setTitleColor:origBtn forState:UIControlStateNormal];
             objc_setAssociatedObject(btn, &kShareInkOrigBtnColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(btn, &kShareInkAppliedBtnColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -863,9 +846,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
         if (curCol && (!appliedCol || ![curCol isEqual:appliedCol])) {
             UIColor *mapped = DKShareRemapDarkInk(curCol, traits);
             if (mapped) {
-                if (!objc_getAssociatedObject(label, &kShareInkOrigTextColKey)) {
-                    objc_setAssociatedObject(label, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
+                objc_setAssociatedObject(label, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 label.textColor = mapped;
@@ -877,9 +858,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
             BOOL changed = NO;
             NSAttributedString *mappedAttr = DKShareRemapDarkAttrString(curAttr, traits, &changed);
             if (changed && mappedAttr) {
-                if (!objc_getAssociatedObject(label, &kShareInkOrigAttrTextKey)) {
-                    objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
+                objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 label.attributedText = mappedAttr;
             }
@@ -895,9 +874,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
             if ([curCol isKindOfClass:UIColor.class] && (!appliedCol || ![curCol isEqual:appliedCol])) {
                 UIColor *mapped = DKShareRemapDarkInk(curCol, traits);
                 if (mapped) {
-                    if (!objc_getAssociatedObject(view, &kShareInkOrigTextColKey)) {
-                        objc_setAssociatedObject(view, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
+                    objc_setAssociatedObject(view, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), mapped);
                 }
@@ -910,9 +887,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
             BOOL changed = NO;
             NSAttributedString *mappedAttr = DKShareRemapDarkAttrString(curAttr, traits, &changed);
             if (changed && mappedAttr) {
-                if (!objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey)) {
-                    objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
+                objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), mappedAttr);
             }
@@ -926,9 +901,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
         if (titleCol && (!appliedBtn || ![titleCol isEqual:appliedBtn])) {
             UIColor *mapped = DKShareRemapDarkInk(titleCol, traits);
             if (mapped) {
-                if (!objc_getAssociatedObject(btn, &kShareInkOrigBtnColKey)) {
-                    objc_setAssociatedObject(btn, &kShareInkOrigBtnColKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
+                objc_setAssociatedObject(btn, &kShareInkOrigBtnColKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(btn, &kShareInkAppliedBtnColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [btn setTitleColor:mapped forState:UIControlStateNormal];
             }
@@ -952,9 +925,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
                 if (iv.image != appliedImg) {
                     UIImage *mapped = DKShareInvertMonochromeIconIfEligible(iv.image);
                     if (mapped && mapped != iv.image) {
-                        if (!objc_getAssociatedObject(iv, &kShareInkOrigImgKey)) {
-                            objc_setAssociatedObject(iv, &kShareInkOrigImgKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        }
+                        objc_setAssociatedObject(iv, &kShareInkOrigImgKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         objc_setAssociatedObject(iv, &kShareInkAppliedImgKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         iv.image = mapped;
                     }
@@ -2406,7 +2377,7 @@ static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *conta
 %hook UIVisualEffectView
 
 - (void)setEffect:(UIVisualEffect *)effect {
-    if (DKShareEnabled() && objc_getAssociatedObject(self, &kOverlayTakenKey) && effect) {
+    if (effect && objc_getAssociatedObject(self, &kOverlayTakenKey) && DKShareEnabled()) {
         %orig(nil);
         return;
     }
@@ -2431,16 +2402,19 @@ static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *conta
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
-    if (DKShareEnabled() && objc_getAssociatedObject(self, &kCommentMaskColorKey)
+    if (!color || !DKShareEnabled()) {
+        %orig;
+        return;
+    }
+    if (objc_getAssociatedObject(self, &kCommentMaskColorKey)
         && DKShareCGColorIsLightFill(color.CGColor, 0.5)) {
         %orig([UIColor colorWithWhite:0.0 alpha:0.20]);
         return;
     }
-    if (DKShareEnabled() && DKShareColorOpaque(color)
-        && (objc_getAssociatedObject(self, &kOverlayColorKey)
+    if ((objc_getAssociatedObject(self, &kOverlayColorKey)
             || objc_getAssociatedObject(self, &kButtonColorKey)
             || objc_getAssociatedObject(self, &kToolbarColorKey)
-            || objc_getAssociatedObject(self, &kPlateColorKey))) {
+            || objc_getAssociatedObject(self, &kPlateColorKey)) && DKShareColorOpaque(color)) {
         %orig(UIColor.clearColor);
         return;
     }

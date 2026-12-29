@@ -217,8 +217,7 @@ static void DKFeedSyncDarkInk(UIView *root, BOOL dark) {
                 UITraitCollection *traits = lbl.traitCollection ?: UITraitCollection.currentTraitCollection;
                 NSAttributedString *attr = lbl.attributedText;
                 if (attr.length > 0) {
-                    __block BOOL needsAttrFix = NO;
-                    NSMutableAttributedString *mut = [attr mutableCopy];
+                    __block NSMutableAttributedString *mut = nil;
                     [attr enumerateAttribute:NSForegroundColorAttributeName
                                      inRange:NSMakeRange(0, attr.length)
                                      options:0
@@ -226,11 +225,11 @@ static void DKFeedSyncDarkInk(UIView *root, BOOL dark) {
                         CGFloat a = 1.0;
                         if ([val isKindOfClass:UIColor.class] && DKFeedColorIsDarkNeutral((UIColor *)val, traits, &a)) {
                             UIColor *white = [UIColor colorWithWhite:1.0 alpha:(a >= 0.85 ? 0.94 : MAX(0.68, a))];
+                            if (!mut) mut = [attr mutableCopy];
                             [mut addAttribute:NSForegroundColorAttributeName value:white range:range];
-                            needsAttrFix = YES;
                         }
                     }];
-                    if (needsAttrFix) {
+                    if (mut) {
                         if (!objc_getAssociatedObject(lbl, &kDKFeedInkOrigAttrKey)) {
                             objc_setAssociatedObject(lbl, &kDKFeedInkOrigAttrKey, attr, OBJC_ASSOCIATION_COPY_NONATOMIC);
                         }

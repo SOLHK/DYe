@@ -8,8 +8,9 @@ mkdir -p "$app" "$results"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -I src/Features/InstagramStyle -I src/Features/RefreshRate -I src/Features/TabBar -I src/Features/VideoFullscreen -I src/Shared -I src/Debug \
+    -I src/Features/InstagramStyle -I src/Features/HDR -I src/Features/MediaSave -I src/Features/RefreshRate -I src/Features/TabBar -I src/Features/VideoFullscreen -I src/Shared -I src/Debug \
     tests/instagram_reels_ui_test.m \
+    src/Features/HDR/DKHDRColors.m \
     src/Features/InstagramStyle/DKInstagramIconView.m \
     src/Features/InstagramStyle/DKInstagramMoreSheetView.m \
     src/Features/InstagramStyle/DKInstagramCommentCaptionHeaderView.m \
@@ -23,7 +24,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/TabBar/DKTabBarPagePan.m \
     src/Features/TabBar/DKTabBarIconDraw.m \
     src/Features/VideoFullscreen/DKVideoProfileCover.m \
-    -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreImage -framework QuartzCore \
     -o "$app/DyeInstagramReelsTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

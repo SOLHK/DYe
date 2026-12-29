@@ -9,7 +9,8 @@ typedef NS_ENUM(NSUInteger, DKHDRField) {
     DKRichText,
     DKTitle,
     DKImage,
-    DKOriginalImage,
+    DKImageIconPart,
+    DKImageTextPart,
     DKYYLayer,
     DKStroke,
     DKFill,
@@ -47,7 +48,14 @@ static BOOL DKHDRCGImageIsExtended(CGImageRef cg) {
     return NO;
 }
 
-static CGImageRef DKHDRCreatePromotedCGImage(CGImageRef src, CGFloat factor) CF_RETURNS_RETAINED {
+static char kDockCaptionTop;
+
+void DKHDRMarkDockCaption(UIImage *image, CGFloat captionTop) {
+    if (image) objc_setAssociatedObject(image, &kDockCaptionTop, @(captionTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static CGImageRef DKHDRCreatePromotedCGImage(CGImageRef src, CGFloat factor, CGFloat captionPixels,
+                                              BOOL textOnly) CF_RETURNS_RETAINED {
     if (!src || factor <= 1.01) return NULL;
     if (DKHDRCGImageIsExtended(src)) return NULL;
     size_t w = CGImageGetWidth(src);
@@ -70,21 +78,34 @@ static CGImageRef DKHDRCreatePromotedCGImage(CGImageRef src, CGFloat factor) CF_
     [filter setValue:[CIVector vectorWithX:0.0 Y:0.0 Z:0.0 W:0.0] forKey:@"inputBiasVector"];
     CIImage *outCI = filter.outputImage;
     if (!outCI) return NULL;
+    // Core Image 的原点在左下角。两段不重叠，透明像素的 alpha 只合成一次。
+    if (captionPixels > 0 && captionPixels < h) {
+        CGRect text, icon;
+        CGRectDivide(ci.extent, &text, &icon, captionPixels, CGRectMinYEdge);
+        outCI = [[outCI imageByCroppingToRect:textOnly ? text : icon]
+                 imageByCompositingOverImage:[ci imageByCroppingToRect:textOnly ? icon : text]];
+    }
 
     CGColorSpaceRef outCS = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
     if (!outCS) return NULL;
     CGImageRef outCG = [ctx createCGImage:outCI fromRect:ci.extent format:kCIFormatRGBAh colorSpace:outCS];
     CGColorSpaceRelease(outCS);
+    if (!outCG) return NULL;
+    if (@available(iOS 26.0, *)) {
+        CGImageRef tagged = CGImageCreateCopyWithContentHeadroom((float)factor, outCG);
+        CGImageRelease(outCG);
+        return tagged;
+    }
     return outCG;
 }
 
-static UIImage *DKHDRPromoteUIImage(UIImage *image, CGFloat factor) {
+static UIImage *DKHDRPromoteUIImage(UIImage *image, CGFloat factor, DKHDRField field) {
     if (!image || !image.CGImage || factor <= 1.01) return nil;
     if (DKHDRCGImageIsExtended(image.CGImage)) return nil;
 
     static char kPromotedCacheKey;
     NSInteger bucket = (NSInteger)llround((double)factor * 20.0);
-    NSNumber *key = @(bucket);
+    NSNumber *key = @((bucket << 8) | field);
     NSMutableDictionary<NSNumber *, UIImage *> *cache = objc_getAssociatedObject(image, &kPromotedCacheKey);
     if (cache) {
         UIImage *hit = cache[key];
@@ -92,12 +113,15 @@ static UIImage *DKHDRPromoteUIImage(UIImage *image, CGFloat factor) {
     }
 
     CGFloat qFactor = (CGFloat)bucket / 20.0;
-    CGImageRef outCG = DKHDRCreatePromotedCGImage(image.CGImage, qFactor);
+    NSNumber *top = objc_getAssociatedObject(image, &kDockCaptionTop);
+    CGFloat captionPixels = field == DKImage ? 0 : CGImageGetHeight(image.CGImage) - round(top.doubleValue * image.scale);
+    CGImageRef outCG = DKHDRCreatePromotedCGImage(image.CGImage, qFactor, captionPixels, field == DKImageTextPart);
     if (!outCG) return nil;
     UIImage *hdr = [[UIImage imageWithCGImage:outCG scale:image.scale orientation:image.imageOrientation]
                     imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     CGImageRelease(outCG);
     if (!hdr) return nil;
+    if (top) DKHDRMarkDockCaption(hdr, top.doubleValue);
 
     if (!cache) {
         cache = [NSMutableDictionary dictionaryWithCapacity:4];
@@ -168,79 +192,21 @@ static DKHDRGlyphKind DKHDRClassifyGlyphImage(UIImage *image) {
     return result;
 }
 
-#pragma mark - Intermediate Layer PreferredDynamicRange Reference-Counted Promotion
+#pragma mark - Drawing layer ownership
 
+// preferredDynamicRange 只影响本层。描边和填充共用绘制层，最后一个绑定退出时再复原。
+@class DKHDRBinding;
 @interface DKHDRLayerRangeRecord : NSObject
 @property (nonatomic, copy) NSString *originalRange;
-@property (nonatomic, assign) NSUInteger refCount;
+@property (nonatomic, copy) NSString *originalFormat;
+@property (nonatomic, weak) DKHDRBinding *drawing;
+@property (nonatomic, weak) DKHDRBinding *fill;
 @end
 
 @implementation DKHDRLayerRangeRecord
 @end
 
-static NSMapTable<CALayer *, DKHDRLayerRangeRecord *> *sLayerRangeTable = nil;
-
-static BOOL DKHDRLayerIsBarrierForPromotion(CALayer *layer) {
-    if (!layer) return YES;
-    NSString *cls = NSStringFromClass(layer.class);
-    if ([cls containsString:@"Backdrop"] || [cls containsString:@"Portal"]
-        || [cls containsString:@"Lens"] || [cls containsString:@"SDF"]) return YES;
-    id del = layer.delegate;
-    if ([del isKindOfClass:UIView.class]) {
-        UIView *v = (UIView *)del;
-        if ([v isKindOfClass:UIWindow.class] || [v isKindOfClass:UIVisualEffectView.class]
-            || [v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class]
-            || [v isKindOfClass:UIScrollView.class]) {
-            return YES;
-        }
-        NSString *vCls = NSStringFromClass(v.class);
-        if ([vCls containsString:@"Backdrop"] || [vCls containsString:@"Platter"]
-            || [vCls containsString:@"LiquidLens"] || [vCls containsString:@"Effect"]) {
-            return YES;
-        }
-        if ([v.nextResponder isKindOfClass:NSClassFromString(@"AWEPlayInteractionViewController")]) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-static void DKHDRRetainDynamicRangeOnLayer(CALayer *layer, NSMutableArray<CALayer *> *tracked) {
-    if (!layer) return;
-    if (@available(iOS 26.0, *)) {
-        if (!sLayerRangeTable) sLayerRangeTable = [NSMapTable weakToStrongObjectsMapTable];
-        DKHDRLayerRangeRecord *rec = [sLayerRangeTable objectForKey:layer];
-        if (!rec) {
-            rec = [DKHDRLayerRangeRecord new];
-            rec.originalRange = layer.preferredDynamicRange ?: CADynamicRangeStandard;
-            rec.refCount = 0;
-            [sLayerRangeTable setObject:rec forKey:layer];
-        }
-        rec.refCount++;
-        if (![layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
-            layer.preferredDynamicRange = CADynamicRangeHigh;
-        }
-        [tracked addObject:layer];
-    }
-}
-
-static void DKHDRReleaseDynamicRangeOnLayers(NSArray<CALayer *> *tracked) {
-    if (!tracked.count || !sLayerRangeTable) return;
-    if (@available(iOS 26.0, *)) {
-        for (CALayer *layer in tracked) {
-            DKHDRLayerRangeRecord *rec = [sLayerRangeTable objectForKey:layer];
-            if (!rec) continue;
-            if (rec.refCount > 1) {
-                rec.refCount--;
-            } else {
-                if ([layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
-                    layer.preferredDynamicRange = rec.originalRange ?: CADynamicRangeStandard;
-                }
-                [sLayerRangeTable removeObjectForKey:layer];
-            }
-        }
-    }
-}
+static NSMapTable<CALayer *, DKHDRLayerRangeRecord *> *sLayerRangeTable;
 
 #pragma mark - Diagnostics State
 
@@ -277,15 +243,13 @@ void DKHDRRecordUnsupportedControl(NSString *name, NSString *reason) {
 @property (nonatomic, strong) id applied;
 @property (nonatomic, strong) UIColor *nativeTint;
 @property (nonatomic, strong) UIColor *appliedTint;
-@property (nonatomic, strong) NSMutableArray<CALayer *> *promotedLayers;
+@property (nonatomic, strong) DKHDRLayerRangeRecord *rangeRecord;
 @property (nonatomic) NSInteger nativeImageRange;
 @property (nonatomic) BOOL hasImageRange;
 @property (nonatomic) BOOL seen;
 @property (nonatomic, copy) NSString *colorSpaceTag;
 - (CGImageRef)promoteYYContents:(CGImageRef)rawImage CF_RETURNS_RETAINED;
 @end
-
-static NSMapTable<CALayer *, DKHDRBinding *> *sYYLayerBindings = nil;
 
 static UIColor *DKFromCG(CGColorRef color) {
     return color ? [UIColor colorWithCGColor:color] : nil;
@@ -324,6 +288,10 @@ static UIColor *DKFromCG(CGColorRef color) {
     _appliedYYImage = img ? CGImageRetain(img) : NULL;
 }
 
+- (BOOL)isImageField {
+    return _field == DKImage || _field == DKImageIconPart || _field == DKImageTextPart;
+}
+
 - (BOOL)isCGColorField {
     return _field == DKStroke || _field == DKFill || _field == DKTrack;
 }
@@ -352,7 +320,8 @@ static UIColor *DKFromCG(CGColorRef color) {
         case DKRichText: return [(UILabel *)_view attributedText];
         case DKTitle: return [(UIButton *)_view titleColorForState:UIControlStateNormal];
         case DKImage:
-        case DKOriginalImage:
+        case DKImageIconPart:
+        case DKImageTextPart:
             return [(UIImageView *)_view image];
         case DKYYLayer:
             return _layer.contents;
@@ -370,7 +339,8 @@ static UIColor *DKFromCG(CGColorRef color) {
         case DKRichText: [(UILabel *)_view setAttributedText:value]; break;
         case DKTitle: [(UIButton *)_view setTitleColor:value forState:UIControlStateNormal]; break;
         case DKImage:
-        case DKOriginalImage:
+        case DKImageIconPart:
+        case DKImageTextPart:
             [(UIImageView *)_view setImage:value]; break;
         case DKYYLayer:
             _layer.contents = value; break;
@@ -407,38 +377,54 @@ static UIColor *DKFromCG(CGColorRef color) {
     return YES;
 }
 
-- (void)promoteIntermediateLayers {
-    if (!_promotedLayers) _promotedLayers = [NSMutableArray arrayWithCapacity:6];
-    if (_promotedLayers.count) return;
-    // 1. 从绘制叶图层沿 superlayer 向上打通至 view.layer（覆盖 _containerLayer / _canvasLayer / _pressLayer / _containerView.layer）
-    CALayer *cur = _layer;
-    for (int hop = 0; cur && hop < 5; hop++) {
-        if (hop > 0 && DKHDRLayerIsBarrierForPromotion(cur)) break;
-        DKHDRRetainDynamicRangeOnLayer(cur, _promotedLayers);
-        if (cur == _view.layer) break;
-        cur = cur.superlayer;
-    }
-    // 2. 从 view.layer 向上穿透中间包装容器（如 DKInsTopNavBarView、DKInstagramAuthorView、AWEFeedVideoButtonContainerView、AWEFeedProgressSlider）
-    UIView *v = _view;
-    if (v.layer && ![_promotedLayers containsObject:v.layer] && !DKHDRLayerIsBarrierForPromotion(v.layer)) {
-        DKHDRRetainDynamicRangeOnLayer(v.layer, _promotedLayers);
-    }
-    UIView *parent = v.superview;
-    for (int up = 0; parent && up < 3; up++) {
-        if (DKHDRLayerIsBarrierForPromotion(parent.layer)) break;
-        // 仅穿透直接包裹透明/阴影/文字组的轻量业务容器（不扩大至满屏背景）
-        if (![_promotedLayers containsObject:parent.layer]) {
-            DKHDRRetainDynamicRangeOnLayer(parent.layer, _promotedLayers);
+- (void)prepareDrawingLayer {
+    if (@available(iOS 26.0, *)) {
+        CALayer *layer = _layer;
+        if (!layer) return;
+        if (!_rangeRecord) {
+            if (!sLayerRangeTable) sLayerRangeTable = [NSMapTable weakToStrongObjectsMapTable];
+            _rangeRecord = [sLayerRangeTable objectForKey:layer];
+            if (!_rangeRecord) {
+                _rangeRecord = [DKHDRLayerRangeRecord new];
+                _rangeRecord.originalRange = layer.preferredDynamicRange;
+                [sLayerRangeTable setObject:_rangeRecord forKey:layer];
+            }
+            if (_field == DKFill) _rangeRecord.fill = self;
+            else _rangeRecord.drawing = self;
         }
-        parent = parent.superview;
+        if (_hasImageRange && ((UIImageView *)_view).preferredImageDynamicRange != UIImageDynamicRangeHigh) {
+            ((UIImageView *)_view).preferredImageDynamicRange = UIImageDynamicRangeHigh;
+        }
+        if (![layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
+            layer.preferredDynamicRange = CADynamicRangeHigh;
+        }
+        // 数字和底栏文字的绘制缓冲区需要保留超出 SDR 的分量。图像和路径自身携带标记。
+        if ((_role == DKHDRCounts || _role == DKHDRDockText) && (_field == DKText || _field == DKRichText)
+            && ![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
+            if (!_rangeRecord.originalFormat) _rangeRecord.originalFormat = layer.contentsFormat;
+            layer.contentsFormat = kCAContentsFormatRGBA16Float;
+            [layer setNeedsDisplay];
+        }
     }
 }
 
-- (void)releaseIntermediateLayers {
-    if (_promotedLayers.count) {
-        DKHDRReleaseDynamicRangeOnLayers(_promotedLayers);
-        [_promotedLayers removeAllObjects];
+- (void)releaseDrawingLayer {
+    if (!_rangeRecord) return;
+    if (@available(iOS 26.0, *)) {
+        CALayer *layer = _layer;
+        if (_field == DKFill) _rangeRecord.fill = nil;
+        else _rangeRecord.drawing = nil;
+        if (layer && !_rangeRecord.drawing && !_rangeRecord.fill) {
+            if ([layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
+                layer.preferredDynamicRange = _rangeRecord.originalRange;
+            }
+            if (_rangeRecord.originalFormat && [layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
+                layer.contentsFormat = _rangeRecord.originalFormat;
+            }
+            [sLayerRangeTable removeObjectForKey:layer];
+        }
     }
+    _rangeRecord = nil;
 }
 
 - (CGImageRef)promoteYYContents:(CGImageRef)rawImage {
@@ -448,7 +434,7 @@ static UIColor *DKFromCG(CGColorRef color) {
         return CGImageRetain(_appliedYYImage);
     }
     CGFloat yyFactor = MIN(_factor, 2.05);
-    CGImageRef promoted = DKHDRCreatePromotedCGImage(rawImage, yyFactor);
+    CGImageRef promoted = DKHDRCreatePromotedCGImage(rawImage, yyFactor, 0, NO);
     if (!promoted) return NULL;
     [self setOrigYYImage:rawImage];
     [self setAppliedYYImage:promoted];
@@ -458,12 +444,11 @@ static UIColor *DKFromCG(CGColorRef color) {
 
 - (void)restore {
     if (_field == DKYYLayer) {
-        if (_layer && sYYLayerBindings && [sYYLayerBindings objectForKey:_layer] == self) {
-            [sYYLayerBindings removeObjectForKey:_layer];
-        }
+        // 先解绑再写回原图，防止 setContents: 在还原过程中再次增强。
+        [self releaseDrawingLayer];
         if (_layer && _origYYImage) {
             id cur = _layer.contents;
-            if (!cur || (__bridge CGImageRef)cur == _appliedYYImage || DKHDRCGImageIsExtended((__bridge CGImageRef)cur)) {
+            if (cur && (__bridge CGImageRef)cur == _appliedYYImage) {
                 _layer.contents = (__bridge id)_origYYImage;
             }
         }
@@ -485,12 +470,15 @@ static UIColor *DKFromCG(CGColorRef color) {
         }
     }
 
-    if (_hasImageRange && [_view isKindOfClass:UIImageView.class]) {
+    if (_hasImageRange) {
         if (@available(iOS 17.0, *)) {
-            ((UIImageView *)_view).preferredImageDynamicRange = (UIImageDynamicRange)_nativeImageRange;
+            UIImageView *iv = (UIImageView *)_view;
+            if (iv.preferredImageDynamicRange == UIImageDynamicRangeHigh) {
+                iv.preferredImageDynamicRange = (UIImageDynamicRange)_nativeImageRange;
+            }
         }
     }
-    [self releaseIntermediateLayers];
+    if (_field != DKYYLayer) [self releaseDrawingLayer];
     [_layer setNeedsDisplay];
     [_view setNeedsDisplay];
     _hasImageRange = NO;
@@ -498,6 +486,22 @@ static UIColor *DKFromCG(CGColorRef color) {
     _original = _applied = nil;
     _factor = 1.0;
     _colorSpaceTag = nil;
+}
+
+- (UIColor *)exposedInk:(UIColor *)color factor:(CGFloat)factor {
+    UIColor *boost = DKHDRColor(color, factor, _role == DKHDRFollow);
+    if (boost == color && (_role == DKHDRActions || _role == DKHDRDockIcons || _role == DKHDRDockText)) {
+        // 保留底栏红色选中文字等亮色文字的色相，同时提供适度线性曝光
+        if (@available(iOS 26.0, *)) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if (color.linearExposure <= 1.0 && DKHDRColorExtractRGBA(color, &r, &g, &b, &a)
+                && a > 0.5 && MIN(r, MIN(g, b)) >= 0 && MAX(r, MAX(g, b)) <= 1.02 && MAX(r, MAX(g, b)) >= 0.70) {
+                boost = [UIColor colorWithRed:MIN(1.0, r) green:MIN(1.0, g) blue:MIN(1.0, b)
+                                        alpha:a linearExposure:MIN(factor, 1.95)];
+            }
+        }
+    }
+    return boost;
 }
 
 - (id)exposed:(CGFloat)factor pendingTint:(UIColor **)tintOut {
@@ -512,50 +516,37 @@ static UIColor *DKFromCG(CGColorRef color) {
             DKHDRRecordUnsupportedControl(NSStringFromClass(_view.class), @"多段彩色attributedText(规避iOS26 CoreText黑字缺陷)");
             return nil;
         }
-        UIColor *boost = DKHDRColor(ink, factor, _role == DKHDRFollow);
+        UIColor *boost = [self exposedInk:ink factor:factor];
         if (boost == ink) return nil;
         NSMutableAttributedString *result = text.mutableCopy;
         [result addAttribute:NSForegroundColorAttributeName value:boost range:run];
         _colorSpaceTag = @"UIColor(linearExposure)";
         return result;
     }
-    if (_field == DKImage) {
+    if ([self isImageField]) {
+        // 始终按原图判定。下一轮 UIImageView 持有的是增强图，不能将它当作外来 HDR 图跳过。
         UIImage *image = _original;
         if (![image isKindOfClass:UIImage.class]) return nil;
         BOOL templated = image.renderingMode == UIImageRenderingModeAlwaysTemplate;
-        if (!templated && DKHDRClassifyGlyphImage(image) != DKHDRGlyphWhite) return nil;
-        UIColor *ink = templated ? (_view.tintColor ?: UIColor.whiteColor) : UIColor.whiteColor;
-        UIColor *boost = DKHDRColor(ink, factor, NO);
-        if (boost == ink) return nil;
-        if (tintOut) *tintOut = boost;
-        _colorSpaceTag = @"UIColor(linearExposure)+Template";
-        return templated ? image : [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    }
-    if (_field == DKOriginalImage) {
-        UIImage *image = _original;
-        if (![image isKindOfClass:UIImage.class]) return nil;
-        DKHDRGlyphKind gKind = DKHDRClassifyGlyphImage(image);
-        if (gKind == DKHDRGlyphUnsupported) return nil;
-        CGFloat imgFactor = (gKind == DKHDRGlyphBrightChromatic) ? MIN(factor, 1.95) : factor;
-        UIImage *hdrImg = DKHDRPromoteUIImage(image, imgFactor);
+        BOOL dock = _role == DKHDRDockIcons || _role == DKHDRDockText;
+        DKHDRGlyphKind kind = templated ? DKHDRGlyphWhite : DKHDRClassifyGlyphImage(image);
+        if (templated || (!dock && kind == DKHDRGlyphWhite)) {
+            UIColor *ink = templated ? (_view.tintColor ?: UIColor.whiteColor) : UIColor.whiteColor;
+            UIColor *boost = [self exposedInk:ink factor:factor];
+            if (boost == ink) return nil;
+            if (tintOut) *tintOut = boost;
+            _colorSpaceTag = @"UIColor(linearExposure)+Template";
+            return templated ? image : [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        }
+        if (kind == DKHDRGlyphUnsupported || (!dock && _role != DKHDRActions)) return nil;
+        CGFloat imgFactor = kind == DKHDRGlyphBrightChromatic ? MIN(factor, 1.95) : factor;
+        UIImage *hdrImg = DKHDRPromoteUIImage(image, imgFactor, _field);
         if (!hdrImg) return nil;
         _colorSpaceTag = @"CIFormatRGBAh(ExtendedLinearSRGB)";
         return hdrImg;
     }
     if (![_original isKindOfClass:UIColor.class]) return nil;
-    UIColor *boost = DKHDRColor(_original, factor, _role == DKHDRFollow);
-    if (boost == _original && (_role == DKHDRActions || _role == DKHDRDock) && _field == DKText) {
-        // 保留底栏红色选中文字等亮色文字的色相，同时提供适度线性曝光
-        if (@available(iOS 26.0, *)) {
-            CGFloat r = 0, g = 0, b = 0, a = 0;
-            UIColor *color = _original;
-            if (color.linearExposure <= 1.0 && DKHDRColorExtractRGBA(color, &r, &g, &b, &a)
-                && a > 0.5 && MIN(r, MIN(g, b)) >= 0 && MAX(r, MAX(g, b)) <= 1.02 && MAX(r, MAX(g, b)) >= 0.70) {
-                boost = [UIColor colorWithRed:MIN(1.0, r) green:MIN(1.0, g) blue:MIN(1.0, b)
-                                        alpha:a linearExposure:MIN(factor, 1.95)];
-            }
-        }
-    }
+    UIColor *boost = [self exposedInk:_original factor:factor];
     if (boost == _original) return nil;
     _colorSpaceTag = @"UIColor(linearExposure)";
     return boost;
@@ -563,7 +554,10 @@ static UIColor *DKFromCG(CGColorRef color) {
 
 - (void)apply:(CGFloat)factor {
     if (fabs(_factor - factor) < 0.005 && [self isBoundActive]) {
-        if ([self matchesAppliedCurrent]) return;
+        if ([self matchesAppliedCurrent]) {
+            [self prepareDrawingLayer];
+            return;
+        }
         // 外部布局或宿主重绘覆盖了已绑定的 HDR 属性：计数并自愈。
         sOverwriteHealCount++;
     }
@@ -573,9 +567,7 @@ static UIColor *DKFromCG(CGColorRef color) {
     // 1. YYLabel 走 16-bit Extended Linear sRGB 图层位图提升（零 CoreText 黑字风险）
     if (_field == DKYYLayer) {
         if (!_layer) return;
-        [self promoteIntermediateLayers];
-        if (!sYYLayerBindings) sYYLayerBindings = [NSMapTable weakToWeakObjectsMapTable];
-        [sYYLayerBindings setObject:self forKey:_layer];
+        [self prepareDrawingLayer];
         id curContents = _layer.contents;
         if (curContents && CFGetTypeID((__bridge CFTypeRef)curContents) == CGImageGetTypeID()) {
             CGImageRef raw = (__bridge CGImageRef)curContents;
@@ -595,11 +587,11 @@ static UIColor *DKFromCG(CGColorRef color) {
         CGColorRef origCG = [self readCGColor];
         if (!origCG) return;
         UIColor *baseColor = [UIColor colorWithCGColor:origCG];
-        BOOL allowChromatic = (_role == DKHDRActions || _role == DKHDRDock);
+        BOOL allowChromatic = (_role == DKHDRActions || _role == DKHDRDockIcons);
         CGColorRef extCG = DKHDRCreateExtendedCGColor(baseColor, factor, _role == DKHDRFollow, allowChromatic);
         if (!extCG) return;
         [self setOrigCGColor:origCG];
-        [self promoteIntermediateLayers];
+        [self prepareDrawingLayer];
         [self writeCGColor:extCG];
         CGColorRef readback = [self readCGColor];
         [self setAppliedCGColor:(readback ?: extCG)];
@@ -616,21 +608,20 @@ static UIColor *DKFromCG(CGColorRef color) {
     id nextValue = [self exposed:factor pendingTint:&pendingTint];
     if (!nextValue) return;
 
-    [self promoteIntermediateLayers];
-    if ((_field == DKImage || _field == DKOriginalImage) && [_view isKindOfClass:UIImageView.class]) {
+    if ([self isImageField]) {
         if (@available(iOS 17.0, *)) {
             UIImageView *iv = (UIImageView *)_view;
             _nativeImageRange = (NSInteger)iv.preferredImageDynamicRange;
             _hasImageRange = YES;
-            iv.preferredImageDynamicRange = UIImageDynamicRangeHigh;
         }
     }
+    [self prepareDrawingLayer];
     if (pendingTint) {
         _nativeTint = _view.tintColor;
         _appliedTint = pendingTint;
         _view.tintColor = pendingTint;
     }
-    if (nextValue != _original || _field == DKImage || _field == DKOriginalImage) {
+    if (nextValue != _original) {
         [self write:nextValue];
     }
     [_layer setNeedsDisplay];
@@ -646,9 +637,9 @@ static UIColor *DKFromCG(CGColorRef color) {
 static NSMutableArray<DKHDRBinding *> *bindings = nil;
 
 CGImageRef DKHDRPromoteYYLayerContentsIfBound(CALayer *layer, CGImageRef rawImage) {
-    if (!layer || !rawImage || !sYYLayerBindings) return NULL;
-    DKHDRBinding *b = [sYYLayerBindings objectForKey:layer];
-    if (!b || b.factor <= 1.01) return NULL;
+    if (!layer || !rawImage || !sLayerRangeTable || !NSThread.isMainThread) return NULL;
+    DKHDRBinding *b = [sLayerRangeTable objectForKey:layer].drawing;
+    if (b.field != DKYYLayer) return NULL;
     return [b promoteYYContents:rawImage];
 }
 
@@ -664,7 +655,8 @@ static NSString *DKHDRRoleName(DKHDRRole role) {
         case DKHDRFollow: return @"follow";
         case DKHDRProgress: return @"progress";
         case DKHDRTop: return @"top";
-        case DKHDRDock: return @"dock";
+        case DKHDRDockIcons: return @"dockIcons";
+        case DKHDRDockText: return @"dockText";
         default: return @"other";
     }
 }
@@ -695,10 +687,10 @@ NSString *DKHDRColorDiagnosticsText(void) {
     NSArray *spaces = d[@"colorSpaces"];
     NSDictionary *unsup = d[@"unsupportedControls"];
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"  角色绑定分布: 互动=%@ 计数=%@ 文案=%@ 关注=%@ 进度=%@ 顶栏=%@ 底栏=%@ | 穿透中间层=%@ | 覆写自愈=%@\n",
+    [out appendFormat:@"  角色绑定分布: 互动=%@ 计数=%@ 文案=%@ 关注=%@ 进度=%@ 顶栏=%@ 底栏图标=%@ 底栏文字=%@ | 增强图层=%@ | 覆写自愈=%@\n",
      byRole[@"actions"] ?: @0, byRole[@"counts"] ?: @0, byRole[@"info"] ?: @0,
      byRole[@"follow"] ?: @0, byRole[@"progress"] ?: @0, byRole[@"top"] ?: @0,
-     byRole[@"dock"] ?: @0, d[@"promotedIntermediateLayers"] ?: @0, d[@"overwriteHealCount"] ?: @0];
+     byRole[@"dockIcons"] ?: @0, byRole[@"dockText"] ?: @0, d[@"promotedIntermediateLayers"] ?: @0, d[@"overwriteHealCount"] ?: @0];
     [out appendFormat:@"  生效色彩链路: %@\n", spaces.count ? [spaces componentsJoinedByString:@", "] : @"无"];
     if (unsup.count > 0) {
         NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:unsup.count];
@@ -711,22 +703,22 @@ NSString *DKHDRColorDiagnosticsText(void) {
 }
 
 static void DKBind(UIView *view, CALayer *layer, DKHDRRole role, DKHDRField field, CGFloat exposure) {
-    for (DKHDRBinding *b in bindings) {
-        if (b.view != view || b.layer != layer || b.field != field) continue;
-        if (b.seen) return;
-        if (b.role != role) { [b restore]; b.role = role; }
-        b.seen = YES;
-        [b apply:exposure];
-        return;
+    // 按绘制层直接查找。只有 CAShapeLayer 会同时拥有描边和填充两项。
+    DKHDRLayerRangeRecord *record = [sLayerRangeTable objectForKey:layer];
+    DKHDRBinding *b = field == DKFill ? record.fill : record.drawing;
+    if (b.seen) return;
+    BOOL created = b == nil;
+    if (created) b = [DKHDRBinding new];
+    if (created || b.view != view || b.field != field || b.role != role) {
+        if (!created) [b restore];
+        b.view = view;
+        b.layer = layer;
+        b.field = field;
+        b.role = role;
     }
-    DKHDRBinding *b = [DKHDRBinding new];
-    b.view = view;
-    b.layer = layer;
-    b.field = field;
-    b.role = role;
     b.seen = YES;
     [b apply:exposure];
-    if ([b isBoundActive]) [bindings addObject:b];
+    if (created && [b isBoundActive]) [bindings addObject:b];
 }
 
 void DKHDRRestoreColors(void) {
@@ -747,7 +739,25 @@ void DKHDRUpdateColors(UIViewController *page, unsigned mask, CGFloat exposure) 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     DKHDRCollectTargets(page, ^(UIView *v, CALayer *ink, DKHDRRole role) {
-        if (!DKHDREnabledForRole(mask, role) || !v.window || v.hidden || v.alpha <= 0.01) return;
+        if (!v.window || v.hidden || v.alpha <= 0.01) return;
+        if (!ink && [v isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)v;
+            if (iv.isAnimating || !iv.image) return;
+            DKHDRField field = DKImage;
+            if (role == DKHDRDockIcons) {
+                NSNumber *top = objc_getAssociatedObject(iv.image, &kDockCaptionTop);
+                if (top) {
+                    BOOL icons = top.doubleValue > 0 && DKHDREnabledForRole(mask, DKHDRDockIcons);
+                    BOOL text = DKHDREnabledForRole(mask, DKHDRDockText);
+                    if (!icons && !text) return;
+                    if (!icons) role = DKHDRDockText;
+                    if (top.doubleValue > 0 && icons != text) field = text ? DKImageTextPart : DKImageIconPart;
+                }
+            }
+            if (DKHDREnabledForRole(mask, role)) DKBind(v, v.layer, role, field, exposure);
+            return;
+        }
+        if (!DKHDREnabledForRole(mask, role)) return;
         if (ink) {
             if (ink.hidden || ink.opacity <= 0.01f) return;
             if (role == DKHDRProgress) {
@@ -762,23 +772,6 @@ void DKHDRUpdateColors(UIViewController *page, unsigned mask, CGFloat exposure) 
             UIButton *button = (UIButton *)v;
             if (button.currentTitle.length && !button.currentAttributedTitle) {
                 DKBind(v, button.titleLabel.layer ?: button.layer, role, DKTitle, exposure);
-            }
-        } else if ([v isKindOfClass:UIImageView.class]) {
-            UIImageView *iv = (UIImageView *)v;
-            if (iv.isAnimating || !iv.image) return;
-            if (role == DKHDRDock) {
-                if (iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate) {
-                    DKBind(v, v.layer, role, DKImage, exposure);
-                } else {
-                    DKBind(v, v.layer, role, DKOriginalImage, exposure);
-                }
-            } else {
-                if (iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate
-                    || DKHDRClassifyGlyphImage(iv.image) == DKHDRGlyphWhite) {
-                    DKBind(v, v.layer, role, DKImage, exposure);
-                } else if (role == DKHDRActions && DKHDRClassifyGlyphImage(iv.image) == DKHDRGlyphBrightChromatic) {
-                    DKBind(v, v.layer, role, DKOriginalImage, exposure);
-                }
             }
         } else if (yyLabelCls && [v isKindOfClass:yyLabelCls]) {
             // YYLabel 使用 YYTextAsyncLayer 8-bit 异步位图，禁止注入 CoreText linearExposure，改由 16-bit half-float 位图链路提升。

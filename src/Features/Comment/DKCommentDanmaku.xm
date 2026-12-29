@@ -16,6 +16,7 @@
 //
 
 #import "DouyinHeaders.h"
+#import "DKContentFilter.h"
 #import "DKCommentGlass.h"
 #import "DKVideoFullscreen.h"
 
@@ -82,17 +83,21 @@ static BOOL DKSplitKeepsDanmakuWidth(UIWindow *window, CGRect previous, CGRect n
         && CGPointEqualToPoint(next.origin, previous.origin);
 }
 
+%group DKCommentDanmakuSize
 %hook AWEDanmakuFeedController
 
-// viewDidLayoutSubviews 只经这个 getter 读记录；分栏期间报告「未变化」，记录保持原宽。
-- (CGRect)lastDanmakuContainerBounds {
-    CGRect last = %orig;
+// 41.6、41.7 返回 CGSize。只在分栏收窄时报告当前尺寸，保留宿主记住的原宽。
+- (CGSize)lastDanmakuContainerBounds {
+    CGSize last = %orig;
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) return last;
     UIView *host = self.danmakuContainerView.superview;
-    if (!host || !DKSplitKeepsDanmakuWidth(host.window, last, host.bounds)) return last;
+    CGRect previous = { CGPointZero, last };
+    if (!host || !DKSplitKeepsDanmakuWidth(host.window, previous, host.bounds)) return last;
     gLayoutKeepHits++;
-    return host.bounds;
+    return host.bounds.size;
 }
 
+%end
 %end
 
 %hook DDanmakuRenderEngine
@@ -107,3 +112,11 @@ static BOOL DKSplitKeepsDanmakuWidth(UIWindow *window, CGRect previous, CGRect n
 }
 
 %end
+
+%ctor {
+    %init;
+    Class cls = NSClassFromString(@"AWEDanmakuFeedController");
+    if (DKFilterMethod(cls, @selector(lastDanmakuContainerBounds), @encode(CGSize), @[])) {
+        %init(DKCommentDanmakuSize);
+    }
+}

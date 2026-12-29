@@ -41,8 +41,7 @@ static NSHashTable *gDKSkylightLists;
 static NSHashTable *gDKMessageListCells;
 
 static os_unfair_lock gDKInteractionLock = OS_UNFAIR_LOCK_INIT;
-static NSHashTable<IESIMOfficialChatDataSource *> *gDKOfficialSources;
-static __weak AWEIMChatModel *gDKInteractionChat;
+static NSMapTable<IESIMOfficialChatDataSource *, AWEIMChatModel *> *gDKInteractionChats;
 
 static NSString *DKMessageListKey(DKMessageListItem item) {
     switch (item) {
@@ -113,8 +112,12 @@ static void DKMessageListApplyCell(UIView *cell) {
 }
 
 static void DKMessageListMarkCell(UIView *cell, DKMessageListItem item) {
-    objc_setAssociatedObject(cell, &kDKMessageListItemKey, item ? @(item) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (item != DKMessageListItemNone) DKMessageTrack(&gDKMessageListCells, cell);
+    DKMessageListItem previous = (DKMessageListItem)[objc_getAssociatedObject(cell, &kDKMessageListItemKey) integerValue];
+    if (item == DKMessageListItemNone && previous == DKMessageListItemNone) return;
+    if (item != previous) {
+        objc_setAssociatedObject(cell, &kDKMessageListItemKey, item ? @(item) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (item != DKMessageListItemNone) DKMessageTrack(&gDKMessageListCells, cell);
+    }
     DKMessageListApplyCell(cell);
 }
 
@@ -149,20 +152,21 @@ static void DKMessageSkylightRefresh(AWEIMSkylightListView *list) {
 
 static void DKMessageRecordInteraction(IESIMOfficialChatDataSource *source, AWEIMChatModel *chat) {
     os_unfair_lock_lock(&gDKInteractionLock);
-    if (!gDKOfficialSources) gDKOfficialSources = [NSHashTable weakObjectsHashTable];
-    [gDKOfficialSources addObject:source];
-    gDKInteractionChat = chat;
+    if (!gDKInteractionChats) gDKInteractionChats = [NSMapTable weakToWeakObjectsMapTable];
+    [gDKInteractionChats setObject:chat forKey:source];
     os_unfair_lock_unlock(&gDKInteractionLock);
 }
 
 static void DKMessageInteractionRefresh(void) {
     os_unfair_lock_lock(&gDKInteractionLock);
-    NSArray<IESIMOfficialChatDataSource *> *sources = gDKOfficialSources.allObjects;
-    AWEIMChatModel *chat = gDKInteractionChat;
+    NSArray<IESIMOfficialChatDataSource *> *sources = gDKInteractionChats.keyEnumerator.allObjects;
     os_unfair_lock_unlock(&gDKInteractionLock);
-    if (!chat) return;
     for (IESIMOfficialChatDataSource *source in sources) {
-        if ([source respondsToSelector:@selector(p_updateChatListWithUpsert:remove:)]) {
+        // 账户切换时旧数据源可能仍在退场，只回填该数据源自己的模型。
+        os_unfair_lock_lock(&gDKInteractionLock);
+        AWEIMChatModel *chat = [gDKInteractionChats objectForKey:source];
+        os_unfair_lock_unlock(&gDKInteractionLock);
+        if (chat && [source respondsToSelector:@selector(p_updateChatListWithUpsert:remove:)]) {
             [source p_updateChatListWithUpsert:@[ chat ] remove:@[]];
         }
     }
@@ -199,10 +203,10 @@ NSString *DKMessageCleanListStatus(void) {
     }
 
     os_unfair_lock_lock(&gDKInteractionLock);
-    NSArray<IESIMOfficialChatDataSource *> *sources = gDKOfficialSources.allObjects;
-    AWEIMChatModel *chat = gDKInteractionChat;
+    NSArray<IESIMOfficialChatDataSource *> *sources = gDKInteractionChats.keyEnumerator.allObjects;
+    BOOL hasChat = gDKInteractionChats.objectEnumerator.nextObject != nil;
     os_unfair_lock_unlock(&gDKInteractionLock);
-    [out appendFormat:@"官方会话数据源=%lu 已见互动消息会话=%d\n", (unsigned long)sources.count, chat != nil];
+    [out appendFormat:@"官方会话数据源=%lu 已见互动消息会话=%d\n", (unsigned long)sources.count, hasChat];
     for (IESIMOfficialChatDataSource *source in sources) {
         BOOL listed = [source respondsToSelector:@selector(chatWithSession:)] && [source chatWithSession:kDKInteractionSessionID] != nil;
         [out appendFormat:@"  %@ 列表含互动消息=%d\n", NSStringFromClass(source.class), listed];

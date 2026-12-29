@@ -250,11 +250,12 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         }
     }
     UITableView *table = owner.tableView;
-    BOOL search = table && (DKVideoSearchViewportActive(table) || DKVideoUsesNativeSearchGeometry(table, owner));
+    BOOL searchViewport = table && DKVideoSearchViewportActive(table);
+    BOOL search = searchViewport || (table && DKVideoUsesNativeSearchGeometry(table, owner));
     // The same Swift row also hosts direct replies outside search.
     NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle)
         : (table && DKPrefBool(DKKeyCommentGlass) ? 1 : 0);
-    BOOL clear = DKVideoFullscreenOn() || DKVideoSearchViewportActive(table) || mode != 0;
+    BOOL clear = DKVideoFullscreenOn() || searchViewport || mode != 0;
     UIView *fill = DKBarFillView(bar, 1);
     if (fill) DKApplyBarBackground(fill, clear);
     DKApplyBarBackground(bar, clear);
@@ -323,14 +324,13 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         && CGRectGetHeight(middle.bounds) > 8 && CGRectGetHeight(middle.superview.bounds) < 120
         && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
     if (visible || glass) DKLayoutSearchInputContents(middle, visible);
-    if (!visible || glass.tag != mode) {
-        BOOL hadGlass = (glass != nil);
+    if (glass && (!visible || glass.tag != mode)) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         glass = nil;
-        if (hadGlass) DKProgressOffsetScheduleDetailRefresh();
-        if (!visible) return;
+        DKProgressOffsetScheduleDetailRefresh();
     }
+    if (!visible) return;
     CGRect rect = CGRectInset(middle.frame, kSearchGlassInset, 4.0);
     BOOL glassChanged = NO;
     if (!glass) {
@@ -350,7 +350,13 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         glassChanged = YES;
     }
     CGFloat radius = CGRectGetHeight(rect) * 0.5;
-    if (glass.layer.cornerRadius != radius) glass.layer.cornerRadius = radius;
+    if (glass.layer.cornerRadius != radius) {
+        glass.layer.cornerRadius = radius;
+        if (@available(iOS 26.0, *)) {
+            if (mode == 1) glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:
+                [UICornerRadius fixedRadius:radius]];
+        }
+    }
     UIView *host = middle.superview;
     if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle]) {
         [host insertSubview:glass belowSubview:middle];
@@ -369,7 +375,7 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
                 [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
                                    withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *prev) {
                     for (AWECommentInputBackgroundView *b in gDetailInputs.allObjects) {
-                        if (b.window) DKApplyDetailBarTransparency(b);
+                        if (b.window.windowScene == changed) DKApplyDetailBarTransparency(b);
                     }
                 }];
             }
@@ -388,8 +394,6 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         UIVisualEffect *effect = nil;
         if (@available(iOS 26.0, *)) {
             if (mode == 1) {
-                glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:
-                    [UICornerRadius fixedRadius:radius]];
                 UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
                 // 暗色模式下必须施加暗色玻璃染色，避免在高亮视频帧上泛白；浅色模式保持 nil（无底色通透液态玻璃）
                 liquid.tintColor = dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil;

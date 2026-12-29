@@ -599,6 +599,8 @@ void DKChatInputRestore(id layout) {
 
 #pragma mark - 实色暗底聊天气泡（「小火人」快捷回复深棕气泡等）亮白文字保护
 
+static char kDKChatSavedBubbleColorKey;
+static char kDKChatAppliedBubbleColorKey;
 static char kDKChatSavedBubbleAttrKey;
 static char kDKChatAppliedBubbleAttrKey;
 static char kDKChatSavedBubbleContentsKey;
@@ -651,7 +653,7 @@ BOOL DKChatBubbleHasDarkSolidBacking(UIView *label) {
     return NO;
 }
 
-CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage) {
+static CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage) {
     if (!srcImage) return NULL;
     size_t w = CGImageGetWidth(srcImage);
     size_t h = CGImageGetHeight(srcImage);
@@ -679,29 +681,6 @@ CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage) {
     for (size_t i = 0; i < pixelCount; i++) {
         uint8_t a = buf[i * 4 + 3];
         if (a >= 242) opaqueBgCount++;
-        if (a < 48) continue;
-        float af = (float)a / 255.0f;
-        float r = MIN(1.0f, ((float)buf[i * 4 + 0] / 255.0f) / af);
-        float g = MIN(1.0f, ((float)buf[i * 4 + 1] / 255.0f) / af);
-        float b = MIN(1.0f, ((float)buf[i * 4 + 2] / 255.0f) / af);
-        float chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
-        float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        if (chroma <= 0.18f) {
-            if (lum < 0.46f) darkNeutralCount++;
-            else if (lum > 0.62f) lightNeutralCount++;
-        }
-    }
-
-    if (darkNeutralCount == 0 || lightNeutralCount >= darkNeutralCount
-        || ((double)opaqueBgCount / (double)pixelCount) > 0.85) {
-        CGContextRelease(ctx);
-        CGColorSpaceRelease(cs);
-        free(buf);
-        return NULL;
-    }
-
-    for (size_t i = 0; i < pixelCount; i++) {
-        uint8_t a = buf[i * 4 + 3];
         if (a < 4) continue;
         float af = (float)a / 255.0f;
         float r = MIN(1.0f, ((float)buf[i * 4 + 0] / 255.0f) / af);
@@ -709,6 +688,11 @@ CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage) {
         float b = MIN(1.0f, ((float)buf[i * 4 + 2] / 255.0f) / af);
         float chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
         float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        // 只改局部绘图缓冲，颜色判定与重映射一次完成；不符合条件时整块丢弃。
+        if (a >= 48 && chroma <= 0.18f) {
+            if (lum < 0.46f) darkNeutralCount++;
+            else if (lum > 0.62f) lightNeutralCount++;
+        }
         if (chroma <= 0.18f && lum < 0.48f) {
             float outAf = MIN(1.0f, af * 0.95f);
             uint8_t pv = (uint8_t)lrintf(outAf * 255.0f);
@@ -719,11 +703,34 @@ CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage) {
         }
     }
 
-    CGImageRef outImg = CGBitmapContextCreateImage(ctx);
+    BOOL needsWhite = darkNeutralCount > lightNeutralCount
+        && ((double)opaqueBgCount / (double)pixelCount) <= 0.85;
+    CGImageRef outImg = needsWhite ? CGBitmapContextCreateImage(ctx) : NULL;
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
     free(buf);
     return outImg;
+}
+
+// 异步排字和布局共用每个图层最后一张位图的判定。保留原图用于复用时还原，
+// 未改色的图也记住，避免每次布局重新解码和扫描相同像素。
+id DKChatBubbleLayerContents(CALayer *layer, id contents, BOOL dark) {
+    if (!layer || gDKChatWritingBubbleText) return contents;
+    id original = objc_getAssociatedObject(layer, &kDKChatSavedBubbleContentsKey);
+    id applied = objc_getAssociatedObject(layer, &kDKChatAppliedBubbleContentsKey);
+    if (!dark || !contents || CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) {
+        if (applied) {
+            objc_setAssociatedObject(layer, &kDKChatSavedBubbleContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(layer, &kDKChatAppliedBubbleContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (contents == applied) return original;
+        }
+        return contents;
+    }
+    if (contents == original || contents == applied) return applied;
+    id result = CFBridgingRelease(DKChatCreateWhiteBubbleTextCGImage((__bridge CGImageRef)contents)) ?: contents;
+    objc_setAssociatedObject(layer, &kDKChatSavedBubbleContentsKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(layer, &kDKChatAppliedBubbleContentsKey, result, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return result;
 }
 
 static NSAttributedString *DKChatMapBubbleAttributedStringToLight(NSAttributedString *attr, UITraitCollection *traits) {
@@ -791,23 +798,7 @@ void DKChatSyncDarkBubbleLabel(UIView *label, BOOL restoreOnly) {
         }
         objc_setAssociatedObject(label, &kDKChatSavedBubbleAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(label, &kDKChatAppliedBubbleAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-        id origContents = objc_getAssociatedObject(label, &kDKChatSavedBubbleContentsKey);
-        id appliedContents = objc_getAssociatedObject(label, &kDKChatAppliedBubbleContentsKey);
-        if (origContents && contentLayer && contentLayer.contents == appliedContents) {
-            gDKChatWritingBubbleText = YES;
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            contentLayer.contents = origContents;
-            [CATransaction commit];
-            gDKChatWritingBubbleText = NO;
-        }
-        objc_setAssociatedObject(label, &kDKChatSavedBubbleContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(label, &kDKChatAppliedBubbleContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-
-    if ([label respondsToSelector:getAttrSel] && [label respondsToSelector:setAttrSel]) {
+    } else if ([label respondsToSelector:getAttrSel] && [label respondsToSelector:setAttrSel]) {
         NSAttributedString *curAttr = ((id (*)(id, SEL))objc_msgSend)(label, getAttrSel);
         NSAttributedString *prevApplied = objc_getAssociatedObject(label, &kDKChatAppliedBubbleAttrKey);
         BOOL stillOurs = (prevApplied && curAttr && [curAttr isEqualToAttributedString:prevApplied]);
@@ -826,24 +817,15 @@ void DKChatSyncDarkBubbleLabel(UIView *label, BOOL restoreOnly) {
         }
     }
 
-    if (contentLayer && contentLayer.contents) {
-        id curC = contentLayer.contents;
-        id prevC = objc_getAssociatedObject(label, &kDKChatAppliedBubbleContentsKey);
-        if (prevC && curC == prevC) return;
-        if (CFGetTypeID((__bridge CFTypeRef)curC) == CGImageGetTypeID()) {
-            CGImageRef whiteCG = DKChatCreateWhiteBubbleTextCGImage((__bridge CGImageRef)curC);
-            if (whiteCG) {
-                id whiteObj = (__bridge_transfer id)whiteCG;
-                objc_setAssociatedObject(label, &kDKChatSavedBubbleContentsKey, curC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(label, &kDKChatAppliedBubbleContentsKey, whiteObj, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                gDKChatWritingBubbleText = YES;
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                contentLayer.contents = whiteObj;
-                [CATransaction commit];
-                gDKChatWritingBubbleText = NO;
-            }
-        }
+    id current = contentLayer.contents;
+    id updated = DKChatBubbleLayerContents(contentLayer, current, wantLightText);
+    if (updated != current) {
+        gDKChatWritingBubbleText = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        contentLayer.contents = updated;
+        [CATransaction commit];
+        gDKChatWritingBubbleText = NO;
     }
 }
 
@@ -854,13 +836,28 @@ void DKChatSyncDarkBubbleSubtree(UIView *root, BOOL restoreOnly) {
     dispatch_once(&onceToken, ^{
         sTextKitCls = NSClassFromString(@"IESIMTextKitLabel");
     });
-    if ((sTextKitCls && [root isKindOfClass:sTextKitCls]) || [root isKindOfClass:UILabel.class]) {
-        if (sTextKitCls && [root isKindOfClass:sTextKitCls]) {
-            DKChatSyncDarkBubbleLabel(root, restoreOnly);
-        } else if (!restoreOnly && DKChatBubbleHasDarkSolidBacking(root)) {
-            UILabel *lbl = (UILabel *)root;
-            UIColor *want = DKChatMapCapsuleForegroundColor(lbl.textColor, lbl.traitCollection, YES, NO);
-            if (want) lbl.textColor = want;
+    if (sTextKitCls && [root isKindOfClass:sTextKitCls]) {
+        DKChatSyncDarkBubbleLabel(root, restoreOnly);
+        return;
+    }
+    if ([root isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)root;
+        UIColor *applied = objc_getAssociatedObject(label, &kDKChatAppliedBubbleColorKey);
+        BOOL ours = applied && [label.textColor isEqual:applied];
+        if (!restoreOnly && DKChatBubbleHasDarkSolidBacking(label)) {
+            if (ours) return;
+            UIColor *want = DKChatMapCapsuleForegroundColor(label.textColor, label.traitCollection, YES, NO);
+            if (want) {
+                objc_setAssociatedObject(label, &kDKChatSavedBubbleColorKey, label.textColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kDKChatAppliedBubbleColorKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.textColor = want;
+                return;
+            }
+        }
+        if (applied) {
+            if (ours) label.textColor = objc_getAssociatedObject(label, &kDKChatSavedBubbleColorKey);
+            objc_setAssociatedObject(label, &kDKChatSavedBubbleColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, &kDKChatAppliedBubbleColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }

@@ -18,6 +18,9 @@
 
 /// 当前作品的原生私信快捷回复栏，随原生控件卸载而释放。
 @property (nonatomic, weak) UIView *quickReplyView;
+/// 实时跟随时直接更新标量，避免在每个显示帧为布局锚点分配关联对象。
+@property (nonatomic) CGPoint progressAnchor; // 容器高度、卡片底边
+@property (nonatomic) CGFloat lastAvatarTop;
 @property (nonatomic, copy) NSAttributedString *publishInfoText;
 @property (nonatomic, copy) void (^onTapAuthor)(void);
 @property (nonatomic, copy) void (^onTapFollow)(BOOL currentlyFollowed);

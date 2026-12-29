@@ -99,10 +99,6 @@ BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(__unused UITableView *table) { retur
 void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(__unused UIViewController *page, __unused CGFloat dockTop) {}
 CGFloat DKInstagramAuthorSyncLiveDockTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
-CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(__unused UIViewController *page, __unused CGFloat dockTop,
-                                                        __unused BOOL animated, __unused CGFloat omega0,
-                                                        __unused CGFloat zeta, __unused CGFloat initialVelocity,
-                                                        __unused CGFloat duration) { return NAN; }
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 void DKRefreshRateConfigureAnimation(__unused CAAnimation *animation, __unused UIScreen *screen) {}
 

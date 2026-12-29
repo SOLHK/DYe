@@ -36,33 +36,45 @@ static void DKExportDismissAndCopy(id aweme, DKMediaWorkInfoScope scope, UIWindo
     NSString *initialActiveID = DKFeedPagingCurrentAwemeID();
     BOOL boundToActiveFeed = initialActiveID.length > 0 && targetID.length > 0 && [initialActiveID isEqualToString:targetID];
 
+    BOOL (^didSwitchWork)(void) = ^BOOL{
+        if (!boundToActiveFeed) return NO;
+        NSString *liveID = DKFeedPagingCurrentAwemeID();
+        if (!liveID.length || [liveID isEqualToString:targetID]) return NO;
+        DKExportShowPrompt(scene, NO, @"已取消复制", @"当前页面已切换到其他作品");
+        return YES;
+    };
     __block BOOL executed = NO;
     dispatch_block_t run = ^{
         if (executed) return;
         executed = YES;
         // 异步确认当前作品 ID：若从活跃视频流打开后用户在面板收起期间快速切页，取消复制避免串作品。
-        if (boundToActiveFeed) {
-            NSString *liveID = DKFeedPagingCurrentAwemeID();
-            if (liveID.length && ![liveID isEqualToString:targetID]) {
-                DKExportShowPrompt(scene, NO, @"已取消复制", @"当前页面已切换到其他作品");
-                return;
-            }
-        }
+        if (didSwitchWork()) return;
         DKWorkInfoRecord *work = (scope == DKMediaWorkInfoScopeVideoInfoOnly) ? nil : DKMediaWorkInfoCollectWork(aweme);
         DKMediaInfoRecord *media = (scope == DKMediaWorkInfoScopeWorkDataOnly) ? nil : DKMediaWorkInfoCollectMedia(aweme);
         DKMediaWorkInfoFormat format = DKMediaInfoExportConfiguredFormat(nil);
-        NSString *text = DKMediaWorkInfoRender(work, media, scope, format);
-        if (!text.length) {
-            DKExportShowPrompt(scene, NO, @"复制失败", @"当前作品缺少可导出的数据");
-            return;
-        }
-        UIPasteboard.generalPasteboard.string = text;
-        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        NSString *title = (scope == DKMediaWorkInfoScopeVideoInfoOnly) ? @"已复制视频信息"
-            : (scope == DKMediaWorkInfoScopeWorkDataOnly ? @"已复制作品数据" : @"已复制完整信息");
-        NSString *fmtLabel = (format == DKMediaWorkInfoFormatJSON) ? @"JSON 格式" : @"纯文本格式";
-        NSString *sub = targetID.length ? [NSString stringWithFormat:@"%@ · 作品 %@", fmtLabel, targetID] : fmtLabel;
-        DKExportShowPrompt(scene, YES, title, sub);
+        // 只把已收集的记录交给串行队列，避免脱敏和序列化占用面板退场动画。
+        static dispatch_queue_t renderQueue;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            renderQueue = dispatch_queue_create("com.dykiller.media.export", DISPATCH_QUEUE_SERIAL);
+        });
+        dispatch_async(renderQueue, ^{
+            NSString *text = DKMediaWorkInfoRender(work, media, scope, format);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (didSwitchWork()) return;
+                if (!text.length) {
+                    DKExportShowPrompt(scene, NO, @"复制失败", @"当前作品缺少可导出的数据");
+                    return;
+                }
+                UIPasteboard.generalPasteboard.string = text;
+                [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+                NSString *title = (scope == DKMediaWorkInfoScopeVideoInfoOnly) ? @"已复制视频信息"
+                    : (scope == DKMediaWorkInfoScopeWorkDataOnly ? @"已复制作品数据" : @"已复制完整信息");
+                NSString *fmtLabel = (format == DKMediaWorkInfoFormatJSON) ? @"JSON 格式" : @"纯文本格式";
+                NSString *sub = targetID.length ? [NSString stringWithFormat:@"%@ · 作品 %@", fmtLabel, targetID] : fmtLabel;
+                DKExportShowPrompt(scene, YES, title, sub);
+            });
+        });
     };
 
     Class mgrCls = NSClassFromString(@"AWELongPressPanelManager");

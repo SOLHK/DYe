@@ -280,12 +280,12 @@ static void DKVizRebuildLayers(void) {
         gPoseLayer = [CALayer layer];
         gPoseLayer.actions = @{ @"opacity": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null };
         gPoseLayer.frame = gHost.bounds;
-        gPoseLayer.opacity = gDockPoseOpacity;
         [gHost.layer addSublayer:gPoseLayer];
     } else if (gPoseLayer.superlayer != gHost.layer) {
         [gHost.layer addSublayer:gPoseLayer];
     }
     gPoseLayer.frame = gHost.bounds;
+    gPoseLayer.opacity = gDockPoseOpacity;
 
     UIColor *color = [UIColor.labelColor resolvedColorWithTraitCollection:gHost.traitCollection];
     if (gFluid) {
@@ -337,8 +337,9 @@ static void DKVizTeardown(void) {
 static void DKVizApplyBars(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    CGFloat span = UIAccessibilityIsReduceTransparencyEnabled() ? kDKReduceTransparencySpan : kDKAlphaSpan;
-    CGFloat base = UIAccessibilityIsReduceTransparencyEnabled() ? kDKReduceTransparencyBase : kDKAlphaBase;
+    BOOL reduceTransparency = UIAccessibilityIsReduceTransparencyEnabled();
+    CGFloat span = reduceTransparency ? kDKReduceTransparencySpan : kDKAlphaSpan;
+    CGFloat base = reduceTransparency ? kDKReduceTransparencyBase : kDKAlphaBase;
     for (NSUInteger k = 0; k < gBars.count; k++) {
         CGFloat level = gLevels[k];
         CALayer *bar = gBars[k];
@@ -491,19 +492,22 @@ void DKAudioVisualizerSyncDockPose(UIView *douyinBar, CGRect capsule, CGRect plu
     CGFloat rawAlpha = (gMode == DKVizModePlusRing) ? plusAlpha : capsuleAlpha;
     float desiredOpacity = (float)fmax(0.0, fmin(1.0, isfinite(rawAlpha) ? rawAlpha : 0.0));
     BOOL geomChanged = !DKVizRectNearlyEqual(capsule, gCapsuleFrame) || !DKVizRectNearlyEqual(plus, gPlusFrame);
-    BOOL alphaChanged = fabsf(desiredOpacity - gDockPoseOpacity) > 0.002f;
+    BOOL alphaChanged = desiredOpacity != gDockPoseOpacity;
     if (!geomChanged && !alphaChanged) return;
+    BOOL wasHidden = gDockPoseOpacity <= 0.002f;
 
     gCapsuleFrame = capsule;
     gPlusFrame = plus;
-    BOOL valid = DKVizUpdateAnchors(gMode, capsule, plus);
+    // A fading but stationary Dock keeps its existing anchors. Refresh them
+    // before showing a layer that moved while hidden.
+    BOOL valid = (!geomChanged && !wasHidden) || DKVizUpdateAnchors(gMode, capsule, plus);
     float appliedOpacity = valid ? desiredOpacity : 0.0f;
     gDockPoseOpacity = appliedOpacity;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (fabsf(gPoseLayer.opacity - appliedOpacity) > 0.001f) gPoseLayer.opacity = appliedOpacity;
-    if (valid && appliedOpacity > 0.002f && geomChanged) {
+    if (gPoseLayer.opacity != appliedOpacity) gPoseLayer.opacity = appliedOpacity;
+    if (valid && appliedOpacity > 0.002f && (geomChanged || wasHidden)) {
         if (gFluid) {
             DKVizApplyFluid(capsule, plus);
         } else {
@@ -596,7 +600,7 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
     gPlusFrame = plus;
     gMode = mode;
     gFluid = fluid;
-    gDockPoseOpacity = 1.0f;
+    gDockPoseOpacity = (float)(mode == DKVizModePlusRing ? plusKey.alpha : platter.alpha);
 
     NSUInteger count = 0;
     switch (mode) {

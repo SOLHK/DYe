@@ -121,7 +121,8 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     if (!animated && sameModel && _countLabel.text.length > 0) {
         return;
     }
-    if (awemeID.length) _lastAwemeID = [awemeID copy];
+    if (!sameModel && _lastAwemeID.length) [_iconView stopAnimationsAndRestoreStatic];
+    _lastAwemeID = [awemeID copy];
 
     BOOL active = NO;
     long long count = 0;
@@ -537,7 +538,16 @@ void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering
     if (![right isKindOfClass:%c(AWEElementStackView)]) return;
     UITableView *table = (id)DKFeedTableForView(right);
     BOOL scrolling = table && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table));
-    // 滑动过程中若右侧栈已完成首轮重排且具有有效尺寸，直接轻量同步显隐而不强推同步 layoutIfNeeded，避免详情页/推荐流翻页掉帧。
+    // 反向拖动时宿主会再次展示相邻页。未入屏的右栏随下一次原生布局更新。
+    if (entering && (scrolling || (!right.window && DKInstagramDockMotionBusy()))) {
+        UIWindow *window = right.window;
+        if (!window || (!CGRectIsEmpty(right.bounds)
+            && !CGRectIntersectsRect([right convertRect:right.bounds toView:window], window.bounds))) {
+            [right setNeedsLayout];
+            return;
+        }
+    }
+    // 已排好的可见右栏直接同步显隐。
     if (entering && scrolling && !CGRectIsEmpty(right.bounds)
         && objc_getAssociatedObject(right, &kDKInsRightMovedShareKey) != nil) {
         DKInsSyncRightRailStack((AWEElementStackView *)right);

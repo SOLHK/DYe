@@ -49,7 +49,6 @@
     DKInsPrepareRightRail(self, YES);
     DKInsSyncScrimForInteraction(self);
     DKProgressOffsetHandlePageContentBind(self, NO);
-    DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 %end
 %end
@@ -129,18 +128,15 @@ static void DKFeedScrollSettled(AWEFeedTableViewController *owner, UIScrollView 
     __weak UIScrollView *weakScroll = scroll;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIScrollView *strongScroll = weakScroll;
-        if (strongScroll) {
-            if (strongScroll.dragging || strongScroll.decelerating || DKVideoSwitchSpeedIsAnimatingTable(strongScroll)) {
-                return;
-            }
-            DKSmartCleanFeedSetTransitioning(strongScroll, NO);
-        }
+        if (!strongScroll || strongScroll.dragging || strongScroll.decelerating
+            || DKVideoSwitchSpeedIsAnimatingTable(strongScroll)) return;
+        DKSmartCleanFeedSetTransitioning(strongScroll, NO);
         AWEFeedTableViewController *strongOwner = weakOwner;
-        if (strongOwner && strongOwner.tableView == strongScroll) {
+        if (strongScroll.window && strongOwner.isViewLoaded && strongOwner.tableView == strongScroll) {
             DKInsScheduleAvatarPrewarm(strongOwner);
         }
     });
-    DKHDRRebind();
+    if (table == scroll) DKHDRRebind();
 }
 
 %group DKFeedDrag

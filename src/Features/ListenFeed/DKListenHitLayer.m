@@ -18,11 +18,12 @@ static char kDKListenHitLayerKey;
 
 // 视图到 stop 之间的每一层都可见；needsInteraction 时还要求都能响应触摸。
 static BOOL DKListenHitChainUsable(UIView *view, UIView *stop, BOOL needsInteraction) {
-    for (UIView *node = view; node && node != stop; node = node.superview) {
+    for (UIView *node = view; node; node = node.superview) {
+        if (node == stop) return YES;
         if (node.hidden || node.alpha < 0.01) return NO;
         if (needsInteraction && !node.userInteractionEnabled) return NO;
     }
-    return YES;
+    return NO;
 }
 
 @implementation DKListenHitLayer {
@@ -81,7 +82,7 @@ static BOOL DKListenHitChainUsable(UIView *view, UIView *stop, BOOL needsInterac
                 nearest = target;
             }
         }
-        return nearest;
+        if (nearest) return nearest;
     }
     return nil;
 }

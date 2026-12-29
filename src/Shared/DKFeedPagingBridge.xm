@@ -35,8 +35,10 @@ static BOOL DKBridgeIsKind(id obj, NSString *className) {
 }
 
 static UIViewController *DKBridgeAncestor(UIViewController *vc, NSString *className) {
+    Class cls = NSClassFromString(className);
+    if (!cls) return nil;
     for (NSUInteger depth = 0; vc && depth < 24; depth++, vc = vc.parentViewController) {
-        if (DKBridgeIsKind(vc, className)) return vc;
+        if ([vc isKindOfClass:cls]) return vc;
     }
     return nil;
 }
@@ -77,10 +79,12 @@ static UITableView *DKBridgeTableForInteraction(UIViewController *interactionVC,
     return table;
 }
 
-DKSmartFeedScene DKFeedPagingSceneForController(UIViewController *controller, id model) {
-    UIViewController *ownerVC = nil;
-    UITableView *table = DKBridgeTableForInteraction(controller, &ownerVC);
-    (void)table;
+static NSString *DKBridgeRefer(id source, SEL selector) {
+    id value = DKFilterObject(source, selector);
+    return [value isKindOfClass:NSString.class] && [value length] ? value : nil;
+}
+
+static DKSmartFeedScene DKBridgeScene(UIViewController *controller, UIViewController *ownerVC, id model) {
     BOOL isFamiliar = DKBridgeAncestor(controller, @"AFDFamiliarViewController") != nil
         || DKBridgeAncestor(ownerVC, @"AFDFamiliarViewController") != nil;
     BOOL isDetail = DKBridgeIsKind(ownerVC, @"AWEAwemeDetailTableViewController")
@@ -88,20 +92,11 @@ DKSmartFeedScene DKFeedPagingSceneForController(UIViewController *controller, id
     BOOL isProfile = DKBridgeAncestor(controller, @"AWEProfileBaseContainerViewController") != nil
         || DKBridgeAncestor(ownerVC, @"AWEProfileBaseContainerViewController") != nil;
 
-    NSArray<id> *referCandidates = @[
-        DKFilterObject(ownerVC, @selector(realReferString)) ?: NSNull.null,
-        DKFilterObject(ownerVC, @selector(referString)) ?: NSNull.null,
-        DKFilterObject(ownerVC, @selector(currentReferString)) ?: NSNull.null,
-        DKFilterObject(controller, @selector(referString)) ?: NSNull.null,
-        DKFilterObject(model, @selector(referString)) ?: NSNull.null,
-    ];
-    NSString *refer = nil;
-    for (id candidate in referCandidates) {
-        if ([candidate isKindOfClass:NSString.class] && [(NSString *)candidate length] > 0) {
-            refer = candidate;
-            break;
-        }
-    }
+    NSString *refer = DKBridgeRefer(ownerVC, @selector(realReferString))
+        ?: DKBridgeRefer(ownerVC, @selector(referString))
+        ?: DKBridgeRefer(ownerVC, @selector(currentReferString))
+        ?: DKBridgeRefer(controller, @selector(referString))
+        ?: DKBridgeRefer(model, @selector(referString));
     if (!refer.length && ownerVC) {
         id dataController = DKFilterObject(ownerVC, @selector(dataController));
         NSString *bound = DKFilterControllerReferString(dataController);
@@ -112,14 +107,19 @@ DKSmartFeedScene DKFeedPagingSceneForController(UIViewController *controller, id
     return DKSmartFeedSceneClassify(refer, clsName, isFamiliar, isDetail, isProfile);
 }
 
-void DKFeedPagingUpdateActiveContext(UIViewController *interactionVC, id model) {
-    if (!NSThread.isMainThread) return;
-    if (!interactionVC) return;
+DKSmartFeedScene DKFeedPagingSceneForController(UIViewController *controller, id model) {
+    UIViewController *ownerVC = nil;
+    DKBridgeTableForInteraction(controller, &ownerVC);
+    return DKBridgeScene(controller, ownerVC, model);
+}
+
+DKSmartFeedScene DKFeedPagingUpdateActiveContext(UIViewController *interactionVC, id model) {
+    if (!NSThread.isMainThread || !interactionVC) return DKSmartFeedSceneUnknown;
     UIViewController *ownerVC = nil;
     UITableView *table = DKBridgeTableForInteraction(interactionVC, &ownerVC);
     id resolvedModel = model ?: DKFilterObject(interactionVC, @selector(model));
     NSString *awemeID = DKVideoQualityAwemeID(resolvedModel);
-    DKSmartFeedScene scene = DKFeedPagingSceneForController(interactionVC, resolvedModel);
+    DKSmartFeedScene scene = DKBridgeScene(interactionVC, ownerVC, resolvedModel);
 
     gDKActiveInteractionVC = interactionVC;
     gDKActiveFeedTable = table;
@@ -127,6 +127,7 @@ void DKFeedPagingUpdateActiveContext(UIViewController *interactionVC, id model) 
     gDKActiveAwemeModel = resolvedModel;
     gDKActiveAwemeID = [awemeID copy];
     gDKActiveScene = scene;
+    return scene;
 }
 
 UIViewController *DKFeedPagingLastObservedPage(void) {

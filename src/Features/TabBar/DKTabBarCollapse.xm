@@ -97,15 +97,6 @@ static void DKCollapseDockUpdateFeedDrag2D(BOOL isIns, CGFloat target, CGFloat t
     }
 }
 
-static void DKCollapseDockUpdateFeedDrag(BOOL isIns, CGFloat target, CGFloat translationY,
-                                         CGFloat velocityY, CGFloat windowX, NSTimeInterval timestamp) {
-    if (isIns) {
-        DKInstagramDockUpdateFeedDragMotion(target, translationY, velocityY, windowX, timestamp);
-    } else {
-        DKGlassTabBarUpdateFeedDragMotion(target, translationY, velocityY, windowX, timestamp);
-    }
-}
-
 static void DKCollapseDockEndFeedDrag(BOOL isIns, BOOL compact, CGFloat velocityY, BOOL cancelReturn) {
     if (isIns) {
         DKInstagramDockEndFeedDrag(compact, velocityY, cancelReturn);

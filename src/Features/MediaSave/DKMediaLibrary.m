@@ -62,6 +62,10 @@ void DKMediaComposeAudio(NSURL *video, NSURL *audio, NSURL *output, void (^done)
     if (error) { done(nil, error.localizedDescription); return; }
     v.preferredTransform = videoTrack.preferredTransform;
     AVAssetExportSession *session = [AVAssetExportSession exportSessionWithAsset:composition presetName:AVAssetExportPresetPassthrough];
+    if (!session || ![session.supportedFileTypes containsObject:AVFileTypeQuickTimeMovie]) {
+        done(nil, @"无法无损合成音轨");
+        return;
+    }
     session.outputURL = output;
     session.outputFileType = AVFileTypeQuickTimeMovie;
     [session exportAsynchronouslyWithCompletionHandler:^{

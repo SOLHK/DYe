@@ -13,6 +13,9 @@ static char DKTypeChar(const char *type) {
 BOOL DKMediaMethod(Class cls, SEL selector, const char *types) {
     Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
     if (!method || !types || !*types) return NO;
+    if (!types[1]) {
+        return method_getNumberOfArguments(method) == 2 && DKTypeChar(method_getTypeEncoding(method)) == types[0];
+    }
     NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)];
     if (signature.numberOfArguments != strlen(types) + 1 || DKTypeChar(signature.methodReturnType) != types[0]) return NO;
     for (NSUInteger i = 1; types[i]; i++) {

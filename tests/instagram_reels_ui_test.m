@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreImage/CoreImage.h>
 #import <math.h>
 #import <stdlib.h>
 #import "DKFeedHorizontalWake.h"
@@ -8,7 +9,8 @@
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
 #import "DKTabBarPagePan.h"
-#import "DKHDRControls.h"
+#import "DKHDRTargets.h"
+#import "DKMediaSaveRuntime.h"
 #import "DKDiagnosticRecorder.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
@@ -57,6 +59,106 @@ static void expect(BOOL condition, NSString *message) {
     if (!condition) {
         @throw [NSException exceptionWithName:@"InsReelsRegression" reason:message userInfo:nil];
     }
+}
+
+// Exercise the real HDR bindings without loading the host's controller discovery or player.
+BOOL DKMediaMethod(__unused Class cls, __unused SEL sel, __unused const char *types) { return NO; }
+
+void DKHDRCollectTargets(UIViewController *page, DKHDRVisitor visit) {
+    for (UIView *v in page.view.subviews) {
+        if ([v respondsToSelector:@selector(dk_visitHDRControls:)]) {
+            [(id<DKHDRElements>)v dk_visitHDRControls:visit];
+        } else {
+            visit(v, nil, (DKHDRRole)v.tag);
+        }
+    }
+}
+
+static void verifyHDRBindings(UIView *stage) {
+    UIViewController *page = [UIViewController new];
+    page.view.frame = CGRectMake(0, 0, 120, 80);
+    [stage addSubview:page.view];
+    DKInstagramIconView *heart = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindLike];
+    heart.frame = CGRectMake(0, 0, 36, 36);
+    [page.view addSubview:heart];
+    [heart layoutIfNeeded];
+    __block CAShapeLayer *outline;
+    [heart dk_visitHDRControls:^(__unused UIView *v, CALayer *layer, __unused DKHDRRole role) {
+        if (!layer.hidden && [(CAShapeLayer *)layer path]) outline = (CAShapeLayer *)layer;
+    }];
+    UILabel *count = [[UILabel alloc] initWithFrame:CGRectMake(0, 36, 40, 16)];
+    count.tag = DKHDRCounts;
+    count.text = @"1.4万";
+    count.textColor = UIColor.whiteColor;
+    [page.view addSubview:count];
+    NSString *format = count.layer.contentsFormat;
+    NSString *range = outline.preferredDynamicRange;
+    UIImage *red = [DKInstagramIconView dockIconImageForKind:DKInstagramDockIconReels
+                                                   selected:YES lightInk:YES redInk:YES side:22];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:red];
+    icon.tag = DKHDRDockIcons;
+    [page.view addSubview:icon];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(40, 36, 70, 16)];
+    title.tag = DKHDRDockText;
+    title.text = @"Videos";
+    title.textColor = DKInsDockRedColor();
+    [page.view addSubview:title];
+
+    unsigned rail = (1u << DKHDRActions) | (1u << DKHDRCounts);
+    DKHDRUpdateColors(page, rail | (1u << DKHDRDockIcons), 2.4);
+    expect(outline && CGColorGetContentHeadroom(outline.strokeColor) > 2.3 &&
+           [outline.preferredDynamicRange isEqual:CADynamicRangeHigh], @"HDR heart has explicit headroom");
+    expect(count.textColor.linearExposure > 2.3 && [count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float],
+           @"Right rail numbers retain their HDR drawing format");
+    expect(CGImageGetContentHeadroom(icon.image.CGImage) > 1 && title.textColor.linearExposure == 1,
+           @"Enabling just Dock icons keeps the title at SDR");
+    [heart setActive:NO animated:NO];
+    expect(CGColorGetContentHeadroom(outline.strokeColor) > 2.3, @"Unchanged state keeps HDR stroke");
+    [heart setActive:YES animated:NO];
+    DKHDRUpdateColors(page, rail | (1u << DKHDRDockText), 2.4);
+    expect(CGColorGetContentHeadroom(outline.fillColor) > 1 && CGColorGetContentHeadroom(outline.strokeColor) > 1,
+           @"Activated heart keeps its fill and outline in HDR");
+    expect(icon.image == red && title.textColor.linearExposure > 1 &&
+           DKHDRMatchesBaseInk(title.textColor, DKInsDockRedColor()), @"Dock text alone retains selected red");
+    icon.tag = DKHDRActions;
+    DKHDRUpdateColors(page, rail, 2.4);
+    UIImage *boosted = icon.image;
+    DKHDRUpdateColors(page, rail, 2.4);
+    expect(boosted != red && icon.image == boosted, @"A second refresh keeps the exposed action bitmap");
+    DKHDRRestoreColors();
+    expect(icon.image == red && [outline.preferredDynamicRange isEqual:range] &&
+           CGColorGetContentHeadroom(outline.fillColor) <= 1 && [count.layer.contentsFormat isEqual:format] &&
+           count.textColor.linearExposure == 1 && !DKHDRBoundTargetCount(), @"SDR restores original drawing surfaces");
+    // The non-following glass bar draws both parts into one UIImage. Sample each half in linear light.
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    fmt.scale = 1;
+    UIImage *combined = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(20, 20) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [UIColor.whiteColor setFill];
+            [ctx fillRect:CGRectMake(0, 0, 20, 20)];
+        }];
+    DKHDRMarkDockCaption(combined, 10);
+    icon.image = combined;
+    icon.tag = DKHDRDockIcons;
+    CIContext *context = [CIContext contextWithOptions:nil];
+    CGColorSpaceRef linear = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+    for (unsigned flags = 0; flags < 4; flags++) {
+        unsigned mask = ((flags & 1) ? 1u << DKHDRDockIcons : 0) | ((flags & 2) ? 1u << DKHDRDockText : 0);
+        DKHDRUpdateColors(page, mask, 2);
+        float upper[4], lower[4];
+        CIImage *output = [CIImage imageWithCGImage:icon.image.CGImage];
+        [context render:output toBitmap:upper rowBytes:sizeof upper bounds:CGRectMake(10, 15, 1, 1)
+                 format:kCIFormatRGBAf colorSpace:linear];
+        [context render:output toBitmap:lower rowBytes:sizeof lower bounds:CGRectMake(10, 4, 1, 1)
+                 format:kCIFormatRGBAf colorSpace:linear];
+        expect((upper[0] > 1.5) == !!(flags & 1) && (lower[0] > 1.5) == !!(flags & 2),
+               @"Combined Dock bitmap enhances only the requested region");
+    }
+    CGColorSpaceRelease(linear);
+    DKHDRRestoreColors();
+    expect(icon.image == combined, @"Combined bitmap is restored on exit");
+    [page.view removeFromSuperview];
 }
 
 static UILabel *dockCaption(UIView *root, NSString *text) {
@@ -609,6 +711,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
             expect(gHDRRebindRequests > previousRequests, @"Changing selected colors requests a fresh HDR binding");
             [dock layoutIfNeeded];
             [nativeDock layoutIfNeeded];
+            __block NSUInteger hdrIcons = 0, hdrTitles = 0;
+            [(id<DKHDRElements>)dock dk_visitHDRControls:^(UIView *v, __unused CALayer *layer, DKHDRRole role) {
+                if (role == DKHDRDockIcons && [v isKindOfClass:UIImageView.class]) hdrIcons++;
+                if (role == DKHDRDockText && [v isKindOfClass:UILabel.class]) hdrTitles++;
+            }];
+            expect(light.boolValue ? (!hdrIcons && !hdrTitles) : (hdrIcons && hdrTitles),
+                   @"Dark Dock exposes separate foreground types, light Dock stays SDR");
             UITabBarItem *videos = nativeDock.items.firstObject;
             expect(videos == nativeDock.selectedItem && dockBitmapIsRed(videos.image) == icon
                    && dockBitmapIsRed(videos.selectedImage) == icon && colorMatchesRGB(nativeDock.tintColor, 0xff2c55) == icon,
@@ -813,6 +922,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
            @"Strong horizontal flick preserves inertia overshoot and settles cleanly to rest");
 
     // 7d2. SDR、HDR 降级和未选中文字。
+    verifyHDRBindings(stage);
     CGFloat factor = DKHDRAutoExposure(1, 1, 1, 1, 2.0);
     expect(factor > 1 && DKHDRAutoExposure(1, 1, 0, 1, 2.0) == 1 &&
            DKHDRAutoExposure(1, 1, 1, 0, 2.0) == 1, @"Only actual HDR output qualifies");

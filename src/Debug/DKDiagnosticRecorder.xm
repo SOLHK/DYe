@@ -3,7 +3,7 @@
 //  DYKiller / Dye
 //
 //  全链路无截断诊断记录实现：
-//  1. 网络请求与耗时（NSURLSession 指标 + 响应状态 + 脱敏 URL）
+//  1. 网络请求与耗时（NSURLSession 任务耗时 + 响应状态 + 脱敏 URL）
 //  2. 交互动画事件流（TikTok / SiriAI / INS 底栏、触控、切栏、面板）
 //  3. 120Hz 逐帧采样（活跃窗口 + 0.6s 尾段，直采 dock presentationLayer 几何与滚动偏移）
 //  4. 多级掉帧与主线程卡顿（minor / moderate / severe / critical + 100/250/1500ms）
@@ -19,6 +19,7 @@
 #import "DKTabBarCollapse.h"
 #import "DKTopBarMotionController.h"
 #import "DKVideoFeedTable.h"
+#import "DKSmartClean.h"
 #import "DKVideoQualityRuntime.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -39,7 +40,8 @@ static os_unfair_lock gRecLock = OS_UNFAIR_LOCK_INIT;
 
 static NSMutableArray<NSString *> *gNetLines;
 static NSMutableArray<NSString *> *gInteractionLines;
-static NSMutableArray<NSString *> *gFrameLines;
+@class DKRecordedFrame;
+static NSMutableArray<DKRecordedFrame *> *gFrames;
 static NSMutableArray<NSString *> *gHitchLines;
 static NSMutableArray<NSString *> *gVideoLines;
 static NSMutableArray<NSString *> *gHDRLines;
@@ -66,7 +68,7 @@ static CADisplayLink *gFrameLink = nil;
 static id gFrameTarget = nil;
 
 static NSString *gLastHDRSig = nil;
-static NSMutableDictionary *gNetStartTimes = nil;
+static NSMapTable<NSURLSessionTask *, NSNumber *> *gNetStartTimes;
 static NSString *gLastKnownTopVC = @"";
 static NSString *gLastKnownAction = @"";
 static CFTimeInterval gLastBreadcrumbAt = 0.0;
@@ -76,12 +78,13 @@ static void DKEnsureBuffersLocked(void) {
     if (!gNetLines) {
         gNetLines = [NSMutableArray arrayWithCapacity:256];
         gInteractionLines = [NSMutableArray arrayWithCapacity:256];
-        gFrameLines = [NSMutableArray arrayWithCapacity:512];
+        gFrames = [NSMutableArray arrayWithCapacity:512];
         gHitchLines = [NSMutableArray arrayWithCapacity:256];
         gVideoLines = [NSMutableArray arrayWithCapacity:256];
         gHDRLines = [NSMutableArray arrayWithCapacity:128];
         gNetCategoryCounts = [NSMutableDictionary dictionary];
-        gNetStartTimes = [NSMutableDictionary dictionary];
+        gNetStartTimes = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                              valueOptions:NSPointerFunctionsStrongMemory];
     }
 }
 
@@ -96,9 +99,7 @@ static NSString *DKRecJSONLine(NSDictionary *dict) {
     }
 }
 
-static void DKRecAppendLocked(NSMutableArray<NSString *> *buf, NSUInteger cap, NSDictionary *entry) {
-    if (!buf || !entry) return;
-    NSString *line = DKRecJSONLine(entry);
+static void DKRecAppendLocked(NSMutableArray<NSString *> *buf, NSUInteger cap, NSString *line) {
     if (!line.length) return;
     if (buf.count >= cap) {
         [buf removeObjectAtIndex:0];
@@ -286,6 +287,47 @@ void DKDiagnosticTabEnd(void) {
 
 #pragma mark - 120Hz 逐帧诊断 Link
 
+// 帧回调只读取 UIKit 和标量。导出时在后台按原格式构造字典，不持有任何视图或图层。
+@interface DKRecordedFrame : NSObject {
+@public
+    uint64_t sequence;
+    double wallTime, timestamp, target, delta, expected, shown, scrollY;
+    NSInteger collapseSide;
+    BOOL instagram, hasPose, dragging, decelerating;
+    double sx, sy, tx, ty, cx, cy, width, height, opacity;
+    NSString *reason, *hitch;
+    NSArray<NSString *> *animationKeys;
+}
+- (NSDictionary *)event;
+@end
+
+@implementation DKRecordedFrame
+- (NSDictionary *)event {
+    NSMutableDictionary *dock = [@{@"isIns": @(instagram), @"collapseSide": @(collapseSide),
+                                   @"shown": DKRecNum(shown)} mutableCopy];
+    if (hasPose) {
+        [dock addEntriesFromDictionary:@{
+            @"presSx": DKRecNum(sx), @"presSy": DKRecNum(sy), @"presTx": DKRecNum(tx), @"presTy": DKRecNum(ty),
+            @"presCx": DKRecNum(cx), @"presCy": DKRecNum(cy), @"presW": DKRecNum(width),
+            @"presH": DKRecNum(height), @"presOp": DKRecNum(opacity)
+        }];
+    }
+    if (animationKeys.count) dock[@"animKeys"] = animationKeys;
+    return @{@"seq": @(sequence), @"ts": DKRecNum(wallTime), @"mediaTs": DKRecNum(timestamp),
+             @"targetTs": DKRecNum(target), @"dtMs": DKRecNum(delta), @"expectedMs": DKRecNum(expected),
+             @"fps": DKRecNum(delta > 0.1 ? 1000.0 / delta : 0.0), @"hitch": hitch,
+             @"reason": reason, @"scrollY": DKRecNum(scrollY), @"dragging": @(dragging),
+             @"decel": @(decelerating), @"dock": dock};
+}
+@end
+
+static NSString *DKRecHitchLevel(double ms, double expected) {
+    if (ms <= fmax(12.5, 1.5 * expected)) return nil;
+    if (ms > 120.0) return @"critical";
+    if (ms > 50.0) return @"severe";
+    return ms > 25.0 ? @"moderate" : @"minor";
+}
+
 @interface DKDiagFrameTarget : NSObject
 - (void)tick:(CADisplayLink *)link;
 @end
@@ -314,25 +356,23 @@ void DKDiagnosticTabEnd(void) {
 
     double expectedMs = (link.targetTimestamp > ts) ? ((link.targetTimestamp - ts) * 1000.0) : (1000.0 / 120.0);
     if (expectedMs < 4.0 || expectedMs > 34.0) expectedMs = 1000.0 / 120.0;
-    double fps = (dtMs > 0.1) ? (1000.0 / dtMs) : 0.0;
+    DKRecordedFrame *sample = [DKRecordedFrame new];
+    sample->wallTime = NSDate.date.timeIntervalSince1970;
+    sample->timestamp = ts;
+    sample->target = link.targetTimestamp;
+    sample->delta = dtMs;
+    sample->expected = expectedMs;
+    sample->reason = gFrameActiveReason ?: @"active";
+    sample->hitch = DKRecHitchLevel(dtMs, expectedMs);
+    if (sample->hitch) {
+        DKDiagnosticRecordHitch(dtMs, expectedMs, @"frame_trace_120hz", sample->reason);
+    } else sample->hitch = @"none";
 
-    NSString *hitchLevel = @"none";
-    if (dtMs > 120.0) hitchLevel = @"critical";
-    else if (dtMs > 50.0) hitchLevel = @"severe";
-    else if (dtMs > 25.0) hitchLevel = @"moderate";
-    else if (dtMs > 12.5) hitchLevel = @"minor";
-
-    if (![hitchLevel isEqualToString:@"none"]) {
-        DKDiagnosticRecordHitch(dtMs, expectedMs, @"frame_trace_120hz", gFrameActiveReason);
-    }
-
-    // 采集活跃底栏 presentationLayer 实时几何
-    NSMutableDictionary *dockInfo = [NSMutableDictionary dictionaryWithCapacity:10];
     BOOL isIns = DKInstagramBottomDockActive();
     UIView *dockView = isIns ? DKInstagramDockViewCurrent() : DKGlassBarHostCurrent();
-    dockInfo[@"isIns"] = @(isIns);
-    dockInfo[@"collapseSide"] = @((NSInteger)DKTabBarCollapseCurrentSide());
-    dockInfo[@"shown"] = DKRecNum((double)(isIns ? DKInstagramDockCurrentShown() : DKGlassTabBarCurrentFeedShown()));
+    sample->instagram = isIns;
+    sample->collapseSide = DKTabBarCollapseCurrentSide();
+    sample->shown = isIns ? DKInstagramDockCurrentShown() : DKGlassTabBarCurrentFeedShown();
     if (dockView) {
         CALayer *targetLayer = dockView.layer;
         if (isIns) {
@@ -341,58 +381,39 @@ void DKDiagnosticTabEnd(void) {
             }
         }
         CALayer *pres = targetLayer.presentationLayer ?: targetLayer;
-        if (pres) {
-            CATransform3D t = pres.transform;
-            double sx = hypot(t.m11, t.m12);
-            double sy = hypot(t.m21, t.m22);
-            dockInfo[@"presSx"] = DKRecNum(sx);
-            dockInfo[@"presSy"] = DKRecNum(sy);
-            dockInfo[@"presTx"] = DKRecNum(t.m41);
-            dockInfo[@"presTy"] = DKRecNum(t.m42);
-            dockInfo[@"presCx"] = DKRecNum(pres.position.x + t.m41);
-            dockInfo[@"presCy"] = DKRecNum(pres.position.y + t.m42);
-            dockInfo[@"presW"] = DKRecNum(pres.bounds.size.width * sx);
-            dockInfo[@"presH"] = DKRecNum(pres.bounds.size.height * sy);
-            dockInfo[@"presOp"] = DKRecNum(pres.opacity);
-        }
-        NSArray<NSString *> *keys = targetLayer.animationKeys;
-        if (keys.count > 0) dockInfo[@"animKeys"] = keys;
+        CATransform3D t = pres.transform;
+        CGPoint center = pres.position;
+        CGSize size = pres.bounds.size;
+        sample->hasPose = YES;
+        sample->sx = hypot(t.m11, t.m12);
+        sample->sy = hypot(t.m21, t.m22);
+        sample->tx = t.m41;
+        sample->ty = t.m42;
+        sample->cx = center.x + t.m41;
+        sample->cy = center.y + t.m42;
+        sample->width = size.width * sample->sx;
+        sample->height = size.height * sample->sy;
+        sample->opacity = pres.opacity;
+        sample->animationKeys = [targetLayer.animationKeys copy];
     }
 
-    // 采集当前活跃视频表偏移（若存在）
-    double scrollY = 0.0;
-    BOOL dragging = NO, decelerating = NO;
-    UIView *topView = DKTopBarMotionContainerCurrent();
-    UIWindow *win = dockView.window ?: topView.window;
-    if (win) {
-        UIView *tableView = DKFeedTableForView(win);
-        if ([tableView isKindOfClass:UIScrollView.class]) {
-            UIScrollView *table = (UIScrollView *)tableView;
-            scrollY = table.contentOffset.y;
-            dragging = table.isDragging;
-            decelerating = table.isDecelerating;
-        }
+    // DKFeedTableForView 从传入视图向上找，窗口本身没有表格祖先。
+    UIWindow *win = dockView.window ?: DKTopBarMotionContainerCurrent().window;
+    UIView *page = DKSmartCleanPlaybackPageInWindow(win).viewIfLoaded;
+    UIScrollView *table = (UIScrollView *)DKFeedTableForView(page);
+    if (win && table.window == win && [table isKindOfClass:UIScrollView.class]) {
+        sample->scrollY = table.contentOffset.y;
+        sample->dragging = table.dragging;
+        sample->decelerating = table.decelerating;
     }
 
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
-    gFrameSeq++;
-    NSDictionary *entry = @{
-        @"seq": @(gFrameSeq),
-        @"ts": DKRecNum(NSDate.date.timeIntervalSince1970),
-        @"mediaTs": DKRecNum(ts),
-        @"targetTs": DKRecNum(link.targetTimestamp),
-        @"dtMs": DKRecNum(dtMs),
-        @"expectedMs": DKRecNum(expectedMs),
-        @"fps": DKRecNum(fps),
-        @"hitch": hitchLevel,
-        @"reason": gFrameActiveReason ?: @"active",
-        @"scrollY": DKRecNum(scrollY),
-        @"dragging": @(dragging),
-        @"decel": @(decelerating),
-        @"dock": dockInfo,
-    };
-    DKRecAppendLocked(gFrameLines, kDKFrameCap, entry);
+    NSUInteger index = gFrameSeq % kDKFrameCap;
+    sample->sequence = ++gFrameSeq;
+    if (gFrames.count < kDKFrameCap) [gFrames addObject:sample];
+    else gFrames[index] = sample;
+    atomic_fetch_add_explicit(&gTotalEventSeq, 1ULL, memory_order_relaxed);
     os_unfair_lock_unlock(&gRecLock);
 
     if (now >= gFrameActiveUntil) {
@@ -418,76 +439,6 @@ static void DKEnsureFrameLinkOnMain(void) {
 
 #pragma mark - NSURLSession Hook（网络请求与指标记录）
 
-static void DKRecRecordTaskCompletion(NSURLSessionTask *task, NSURLSessionTaskMetrics *metrics, NSError *error) {
-    if (!atomic_load_explicit(&gRecEnabled, memory_order_relaxed) || !task) return;
-    NSURLRequest *req = task.currentRequest ?: task.originalRequest;
-    NSURL *url = req.URL;
-    if (!url) return;
-
-    NSHTTPURLResponse *http = [task.response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)task.response : nil;
-    NSString *category = DKRecNetworkCategory(url);
-    double dnsMs = -1, connectMs = -1, tlsMs = -1, ttfbMs = -1, totalMs = -1;
-    NSString *protocol = @"";
-    BOOL reused = NO;
-
-    NSURLSessionTaskTransactionMetrics *tx = metrics.transactionMetrics.lastObject;
-    if (tx) {
-        if (tx.domainLookupStartDate && tx.domainLookupEndDate) {
-            dnsMs = [tx.domainLookupEndDate timeIntervalSinceDate:tx.domainLookupStartDate] * 1000.0;
-        }
-        if (tx.connectStartDate && tx.connectEndDate) {
-            connectMs = [tx.connectEndDate timeIntervalSinceDate:tx.connectStartDate] * 1000.0;
-        }
-        if (tx.secureConnectionStartDate && tx.secureConnectionEndDate) {
-            tlsMs = [tx.secureConnectionEndDate timeIntervalSinceDate:tx.secureConnectionStartDate] * 1000.0;
-        }
-        if (tx.requestStartDate && tx.responseStartDate) {
-            ttfbMs = [tx.responseStartDate timeIntervalSinceDate:tx.requestStartDate] * 1000.0;
-        }
-        if (metrics.taskInterval.duration > 0) {
-            totalMs = metrics.taskInterval.duration * 1000.0;
-        }
-        protocol = tx.networkProtocolName ?: @"";
-        reused = tx.reusedConnection;
-    }
-
-    int64_t upBytes = task.countOfBytesSent;
-    int64_t downBytes = task.countOfBytesReceived;
-
-    NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:18];
-    entry[@"ts"] = DKRecNum(NSDate.date.timeIntervalSince1970);
-    entry[@"method"] = req.HTTPMethod ?: @"GET";
-    entry[@"url"] = DKRecSanitizedURL(url);
-    entry[@"host"] = url.host ?: @"";
-    entry[@"category"] = category;
-    entry[@"status"] = @(http ? http.statusCode : 0);
-    entry[@"mime"] = http.MIMEType ?: @"";
-    entry[@"reqBytes"] = @(upBytes > 0 ? upBytes : 0);
-    entry[@"respBytes"] = @(downBytes > 0 ? downBytes : 0);
-    if (dnsMs >= 0) entry[@"dnsMs"] = DKRecNum(dnsMs);
-    if (connectMs >= 0) entry[@"connectMs"] = DKRecNum(connectMs);
-    if (tlsMs >= 0) entry[@"tlsMs"] = DKRecNum(tlsMs);
-    if (ttfbMs >= 0) entry[@"ttfbMs"] = DKRecNum(ttfbMs);
-    if (totalMs >= 0) entry[@"totalMs"] = DKRecNum(totalMs);
-    if (protocol.length) entry[@"protocol"] = protocol;
-    entry[@"reused"] = @(reused);
-    if (error) {
-        entry[@"errDomain"] = error.domain ?: @"";
-        entry[@"errCode"] = @(error.code);
-        entry[@"errMsg"] = error.localizedDescription ?: @"";
-    }
-
-    os_unfair_lock_lock(&gRecLock);
-    DKEnsureBuffersLocked();
-    gNetTotalCount++;
-    if (error || (http && http.statusCode >= 400)) gNetErrorCount++;
-    if (upBytes > 0) gNetBytesUp += (uint64_t)upBytes;
-    if (downBytes > 0) gNetBytesDown += (uint64_t)downBytes;
-    gNetCategoryCounts[category] = @([gNetCategoryCounts[category] unsignedIntegerValue] + 1);
-    DKRecAppendLocked(gNetLines, kDKNetCap, entry);
-    os_unfair_lock_unlock(&gRecLock);
-}
-
 static void (*gOrigTaskResume)(id, SEL) = NULL;
 static void (*gOrigTaskSetState)(id, SEL, NSURLSessionTaskState) = NULL;
 
@@ -496,7 +447,7 @@ static void DKRecTaskResume(id self, SEL _cmd) {
         NSURLSessionTask *task = (NSURLSessionTask *)self;
         os_unfair_lock_lock(&gRecLock);
         DKEnsureBuffersLocked();
-        gNetStartTimes[@(task.taskIdentifier)] = @(CACurrentMediaTime());
+        [gNetStartTimes setObject:@(CACurrentMediaTime()) forKey:task];
         os_unfair_lock_unlock(&gRecLock);
     }
     if (gOrigTaskResume) gOrigTaskResume(self, _cmd);
@@ -507,10 +458,10 @@ static void DKRecTaskDidComplete(NSURLSessionTask *task) {
     double elapsedMs = -1.0;
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
-    NSNumber *startNum = gNetStartTimes[@(task.taskIdentifier)];
+    NSNumber *startNum = [gNetStartTimes objectForKey:task];
     if (startNum) {
         elapsedMs = (CACurrentMediaTime() - startNum.doubleValue) * 1000.0;
-        [gNetStartTimes removeObjectForKey:@(task.taskIdentifier)];
+        [gNetStartTimes removeObjectForKey:task];
     }
     os_unfair_lock_unlock(&gRecLock);
 
@@ -539,6 +490,7 @@ static void DKRecTaskDidComplete(NSURLSessionTask *task) {
         entry[@"errMsg"] = task.error.localizedDescription ?: @"";
     }
 
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
     gNetTotalCount++;
@@ -546,7 +498,7 @@ static void DKRecTaskDidComplete(NSURLSessionTask *task) {
     if (upBytes > 0) gNetBytesUp += (uint64_t)upBytes;
     if (downBytes > 0) gNetBytesDown += (uint64_t)downBytes;
     gNetCategoryCounts[category] = @([gNetCategoryCounts[category] unsignedIntegerValue] + 1);
-    DKRecAppendLocked(gNetLines, kDKNetCap, entry);
+    DKRecAppendLocked(gNetLines, kDKNetCap, line);
     os_unfair_lock_unlock(&gRecLock);
 }
 
@@ -572,8 +524,6 @@ static void DKInstallNetworkHooksOnce(void) {
             gOrigTaskSetState = (void (*)(id, SEL, NSURLSessionTaskState))method_getImplementation(setStateM);
             method_setImplementation(setStateM, (IMP)DKRecTaskSetState);
         }
-        // Hook delegate metrics callback if available on NSURLSessionDelegate proxy classes in runtime.
-        (void)DKRecRecordTaskCompletion;
     });
 }
 
@@ -599,8 +549,12 @@ void DKDiagnosticRecorderSetEnabled(BOOL enabled) {
             DKEnsureFrameLinkOnMain();
         });
         DKDiagnosticRecordInteractionEvent(@"system", @"recording_enabled", @{@"version": DK_VERSION});
-    } else if (gFrameLink) {
+    } else {
+        os_unfair_lock_lock(&gRecLock);
+        [gNetStartTimes removeAllObjects];
+        os_unfair_lock_unlock(&gRecLock);
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (DKDiagnosticRecorderIsEnabled()) return;
             gFrameLink.paused = YES;
             gFramePrevTs = 0.0;
         });
@@ -613,24 +567,18 @@ BOOL DKDiagnosticRecorderIsEnabled(void) {
 
 void DKDiagnosticPulseFrameTrace(NSTimeInterval durationSeconds, NSString *reason) {
     if (!atomic_load_explicit(&gRecEnabled, memory_order_relaxed)) return;
+    if (!NSThread.isMainThread) {
+        NSString *label = [reason copy];
+        dispatch_async(dispatch_get_main_queue(), ^{ DKDiagnosticPulseFrameTrace(durationSeconds, label); });
+        return;
+    }
     CFTimeInterval targetUntil = CACurrentMediaTime() + MAX(0.15, MIN(4.0, durationSeconds + 0.55));
     if (targetUntil > gFrameActiveUntil) gFrameActiveUntil = targetUntil;
     if (reason.length) gFrameActiveReason = [reason copy];
-    if (NSThread.isMainThread) {
-        DKEnsureFrameLinkOnMain();
-        if (gFrameLink.paused) {
-            gFramePrevTs = 0.0;
-            gFrameLink.paused = NO;
-        }
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!atomic_load_explicit(&gRecEnabled, memory_order_relaxed)) return;
-            DKEnsureFrameLinkOnMain();
-            if (gFrameLink.paused) {
-                gFramePrevTs = 0.0;
-                gFrameLink.paused = NO;
-            }
-        });
+    DKEnsureFrameLinkOnMain();
+    if (gFrameLink.paused) {
+        gFramePrevTs = 0.0;
+        gFrameLink.paused = NO;
     }
 }
 
@@ -666,11 +614,14 @@ uint64_t DKDiagnosticTotalEventSequence(void) {
     return atomic_load_explicit(&gTotalEventSeq, memory_order_relaxed);
 }
 
-static NSArray<id> *DKRecParseTailLinesLocked(NSMutableArray<NSString *> *buf, NSUInteger maxLines) {
+static NSArray<NSString *> *DKRecTailLocked(NSArray<NSString *> *buf, NSUInteger maxLines) {
     if (!buf.count || maxLines == 0) return @[];
     NSUInteger count = buf.count;
     NSUInteger start = (count > maxLines) ? (count - maxLines) : 0;
-    NSArray<NSString *> *slice = [buf subarrayWithRange:NSMakeRange(start, count - start)];
+    return [buf subarrayWithRange:NSMakeRange(start, count - start)];
+}
+
+static NSArray *DKRecParseTail(NSArray<NSString *> *slice) {
     NSMutableArray *parsed = [NSMutableArray arrayWithCapacity:slice.count];
     for (NSString *line in slice) {
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
@@ -687,10 +638,10 @@ NSDictionary *DKDiagnosticCopyRecentContextSnapshot(NSUInteger maxLinesPerStream
     NSString *topVC = [gLastKnownTopVC copy] ?: @"";
     NSString *lastAction = [gLastKnownAction copy] ?: @"";
     double breadcrumbAt = gLastBreadcrumbAt;
-    NSArray *interactions = DKRecParseTailLinesLocked(gInteractionLines, cap);
-    NSArray *hitches = DKRecParseTailLinesLocked(gHitchLines, cap);
-    NSArray *videos = DKRecParseTailLinesLocked(gVideoLines, MIN(cap, (NSUInteger)50));
-    NSArray *network = DKRecParseTailLinesLocked(gNetLines, MIN(cap, (NSUInteger)40));
+    NSArray *interactions = DKRecTailLocked(gInteractionLines, cap);
+    NSArray *hitches = DKRecTailLocked(gHitchLines, cap);
+    NSArray *videos = DKRecTailLocked(gVideoLines, MIN(cap, (NSUInteger)50));
+    NSArray *network = DKRecTailLocked(gNetLines, MIN(cap, (NSUInteger)40));
     NSDictionary *counts = @{
         @"netTotal": @(gNetTotalCount),
         @"netErrors": @(gNetErrorCount),
@@ -710,10 +661,10 @@ NSDictionary *DKDiagnosticCopyRecentContextSnapshot(NSUInteger maxLinesPerStream
         @"lastKnownAction": lastAction,
         @"lastBreadcrumbAt": DKRecNum(breadcrumbAt),
         @"counters": counts,
-        @"recentInteractions": interactions,
-        @"recentHitchesAndStalls": hitches,
-        @"recentVideoEvents": videos,
-        @"recentNetworkRequests": network,
+        @"recentInteractions": DKRecParseTail(interactions),
+        @"recentHitchesAndStalls": DKRecParseTail(hitches),
+        @"recentVideoEvents": DKRecParseTail(videos),
+        @"recentNetworkRequests": DKRecParseTail(network),
     };
 }
 
@@ -727,12 +678,13 @@ void DKDiagnosticRecordInteractionEvent(NSString *domain, NSString *event, NSDic
     entry[@"event"] = event ?: @"event";
     if (liveVC.length) entry[@"topVC"] = liveVC;
     if (fields.count) entry[@"fields"] = fields;
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
     if (liveVC.length) gLastKnownTopVC = [liveVC copy];
     gLastKnownAction = [NSString stringWithFormat:@"%@.%@", domain ?: @"unknown", event ?: @"event"];
     gLastBreadcrumbAt = NSDate.date.timeIntervalSince1970;
-    DKRecAppendLocked(gInteractionLines, kDKInteractionCap, entry);
+    DKRecAppendLocked(gInteractionLines, kDKInteractionCap, line);
     os_unfair_lock_unlock(&gRecLock);
 }
 
@@ -741,10 +693,8 @@ void DKDiagnosticRecordHitch(double dtMs, double expectedMs, NSString *source, N
     if (!isfinite(dtMs) || dtMs <= 12.5) return;
     double expMs = (isfinite(expectedMs) && expectedMs > 2.0) ? expectedMs : (1000.0 / 120.0);
     int dropped = (int)MAX(1, floor(dtMs / expMs) - 1);
-    NSString *tier = @"minor";
-    if (dtMs > 120.0) tier = @"critical";
-    else if (dtMs > 50.0) tier = @"severe";
-    else if (dtMs > 25.0) tier = @"moderate";
+    NSString *tier = DKRecHitchLevel(dtMs, expMs);
+    if (!tier) return;
 
     NSString *topVC = NSThread.isMainThread ? DKRecTopVCName() : @"";
     NSDictionary *entry = @{
@@ -758,6 +708,7 @@ void DKDiagnosticRecordHitch(double dtMs, double expectedMs, NSString *source, N
         @"context": context ?: @"",
         @"topVC": topVC ?: @"",
     };
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
     if (topVC.length) gLastKnownTopVC = [topVC copy];
@@ -765,7 +716,7 @@ void DKDiagnosticRecordHitch(double dtMs, double expectedMs, NSString *source, N
     else if ([tier isEqualToString:@"severe"]) gHitchSevere++;
     else if ([tier isEqualToString:@"moderate"]) gHitchModerate++;
     else gHitchMinor++;
-    DKRecAppendLocked(gHitchLines, kDKHitchCap, entry);
+    DKRecAppendLocked(gHitchLines, kDKHitchCap, line);
     os_unfair_lock_unlock(&gRecLock);
 }
 
@@ -781,12 +732,13 @@ void DKDiagnosticRecordMainThreadStall(double delayMs, BOOL recovered, NSDiction
         @"recoveryObserved": @(recovered),
     } mutableCopy];
     if (counters.count) entry[@"counters"] = counters;
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
     if (delayMs >= 1500.0) gStall1500++;
     else if (delayMs >= 250.0) gStall250++;
     else gStall100++;
-    DKRecAppendLocked(gHitchLines, kDKHitchCap, entry);
+    DKRecAppendLocked(gHitchLines, kDKHitchCap, line);
     os_unfair_lock_unlock(&gRecLock);
 }
 
@@ -797,9 +749,10 @@ void DKDiagnosticRecordVideoEvent(NSString *event, NSString *awemeID, NSDictiona
     entry[@"event"] = event ?: @"video_event";
     entry[@"aweme_id"] = awemeID ?: @"unknown";
     if (fields.count) entry[@"fields"] = fields;
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
-    DKRecAppendLocked(gVideoLines, kDKVideoCap, entry);
+    DKRecAppendLocked(gVideoLines, kDKVideoCap, line);
     os_unfair_lock_unlock(&gRecLock);
 }
 
@@ -810,11 +763,12 @@ void DKDiagnosticRecordHDREvent(NSString *event, NSDictionary *fields) {
     entry[@"event"] = event ?: @"hdr_update";
     if (fields.count) entry[@"fields"] = fields;
     NSString *sig = DKRecJSONLine(fields ?: @{});
+    NSString *line = DKRecJSONLine(entry);
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
     if (!sig || ![sig isEqualToString:gLastHDRSig]) {
         gLastHDRSig = [sig copy];
-        DKRecAppendLocked(gHDRLines, kDKHDRCap, entry);
+        DKRecAppendLocked(gHDRLines, kDKHDRCap, line);
     }
     os_unfair_lock_unlock(&gRecLock);
 }
@@ -823,14 +777,27 @@ void DKDiagnosticRecordHDREvent(NSString *event, NSDictionary *fields) {
 
 static NSString *DKJoinBuf(NSMutableArray<NSString *> *buf) {
     os_unfair_lock_lock(&gRecLock);
-    NSString *out = buf.count ? [[buf componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] : @"";
+    NSArray *snapshot = [buf copy];
     os_unfair_lock_unlock(&gRecLock);
-    return out;
+    return snapshot.count ? [[snapshot componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] : @"";
 }
 
 NSString *DKDiagnosticNetworkJSONL(void) { return DKJoinBuf(gNetLines); }
 NSString *DKDiagnosticInteractionJSONL(void) { return DKJoinBuf(gInteractionLines); }
-NSString *DKDiagnosticFrameTraceJSONL(void) { return DKJoinBuf(gFrameLines); }
+NSString *DKDiagnosticFrameTraceJSONL(void) {
+    os_unfair_lock_lock(&gRecLock);
+    NSArray<DKRecordedFrame *> *snapshot = [gFrames copy];
+    NSUInteger first = snapshot.count == kDKFrameCap ? gFrameSeq % kDKFrameCap : 0;
+    os_unfair_lock_unlock(&gRecLock);
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < snapshot.count; i++) {
+        @autoreleasepool {
+            NSString *line = DKRecJSONLine([snapshot[(first + i) % snapshot.count] event]);
+            if (line) [out appendFormat:@"%@\n", line];
+        }
+    }
+    return out;
+}
 NSString *DKDiagnosticHitchesJSONL(void) { return DKJoinBuf(gHitchLines); }
 NSString *DKDiagnosticVideoJSONL(void) { return DKJoinBuf(gVideoLines); }
 NSString *DKDiagnosticHDRTimelineJSONL(void) { return DKJoinBuf(gHDRLines); }

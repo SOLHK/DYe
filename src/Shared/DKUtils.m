@@ -19,6 +19,7 @@ NSString *const DKPluginAppearanceDidChangeNotification = @"DKPluginAppearanceDi
 static atomic_ulong gDKPrefGeneration;
 static unsigned long gDKPrefReadGeneration;
 static NSMutableDictionary<NSString *, NSNumber *> *gDKBoolPrefs, *gDKIntegerPrefs;
+static NSMutableDictionary<NSString *, id> *gDKFractionPrefs;
 
 void DKInvalidatePreferences(void) {
     // NSUserDefaults 的通知可能在写入线程上发出，跨线程只传递失效标记。
@@ -29,6 +30,7 @@ static void DKPreparePreferenceReads(void) {
     if (!gDKBoolPrefs) {
         gDKBoolPrefs = [NSMutableDictionary dictionary];
         gDKIntegerPrefs = [NSMutableDictionary dictionary];
+        gDKFractionPrefs = [NSMutableDictionary dictionary];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         void (^invalidate)(NSNotification *) = ^(__unused NSNotification *note) {
             DKInvalidatePreferences();
@@ -42,6 +44,7 @@ static void DKPreparePreferenceReads(void) {
     if (generation == gDKPrefReadGeneration) return;
     [gDKBoolPrefs removeAllObjects];
     [gDKIntegerPrefs removeAllObjects];
+    [gDKFractionPrefs removeAllObjects];
     gDKPrefReadGeneration = generation;
 }
 
@@ -73,8 +76,16 @@ DKDisplayMode DKPrefDisplayMode(NSString *key) {
 }
 
 CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) {
-    id raw = [NSUserDefaults.standardUserDefaults objectForKey:key];
-    NSInteger percent = [raw respondsToSelector:@selector(integerValue)] ? [raw integerValue] : defaultPercent;
+    // 缓存百分比本身，缺省值由每个调用方决定。未设置与显式 0 不能混用。
+    BOOL main = NSThread.isMainThread;
+    if (main) DKPreparePreferenceReads();
+    id raw = main ? gDKFractionPrefs[key] : nil;
+    if (!raw) {
+        id stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
+        raw = [stored respondsToSelector:@selector(integerValue)] ? @([stored integerValue]) : NSNull.null;
+        if (main) gDKFractionPrefs[key] = raw;
+    }
+    NSInteger percent = raw == NSNull.null ? defaultPercent : [raw integerValue];
     return MIN(100, MAX(0, percent)) / 100.0;
 }
 

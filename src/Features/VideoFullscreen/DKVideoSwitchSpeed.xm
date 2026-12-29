@@ -271,6 +271,9 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"bounds.origin.y"];
     move.fromValue = @(_startY);
     move.toValue = @(_destY);
+    // Initial cell mounting is synchronous. Charge it to preparation, not visible travel.
+    // If a later tick acquires the layer, stay on the running display-link timeline.
+    if (_elapsed == 0.0) _startTime = MAX(_startTime, CACurrentMediaTime());
     move.beginTime = [table.layer convertTime:_startTime fromLayer:nil];
     move.duration = _effectiveDur;
     float c1x = 0.33333334f, c1y = 0.60f, c2x = 0.66666669f, c2y = 1.0f;
@@ -300,8 +303,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         }
     }
 
-    _transitionGeneration++;
-    _layerAnimating = NO;
+    uint64_t gen = ++_transitionGeneration;
     _caughtByTouch = YES;
     _caughtAtTime = CACurrentMediaTime();
     _caughtOffsetX = _offsetX;
@@ -309,6 +311,8 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     _hasDragTouchDownY = isfinite(liveY);
     [self pauseDisplayLink];
     DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
+    if (_transitionGeneration != gen) return NO;
+    _layerAnimating = NO;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -319,8 +323,9 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         table.contentOffset = CGPointMake(_offsetX, liveY);
         _internalSettingOffset = NO;
     }
-    _animating = NO;
+    if (_transitionGeneration == gen) _animating = NO;
     [CATransaction commit];
+    if (_transitionGeneration != gen) return NO;
     [self updateGlobalTrackingState];
 
     if (outDeltaOriginY) *outDeltaOriginY = table.bounds.origin.y - oldOriginY;
@@ -398,7 +403,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 }
 
 - (void)cancelActiveTransitionForNewDrag:(BOOL)newDrag {
-    _transitionGeneration++;
+    uint64_t gen = ++_transitionGeneration;
     BOOL hadLayerAnim = _layerAnimating;
     _layerAnimating = NO;
     if (newDrag) _caughtByTouch = NO;
@@ -426,7 +431,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
             table.contentOffset = CGPointMake(_offsetX, liveY);
             _internalSettingOffset = NO;
         }
-        _animating = NO;
+        if (_transitionGeneration == gen) _animating = NO;
         [CATransaction commit];
         [self updateGlobalTrackingState];
         return;
@@ -486,6 +491,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     [self updateGlobalTrackingState];
     if (!isProgrammatic) {
         DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
+        if (_transitionGeneration != gen) return;
         __weak typeof(self) weakSelf = self;
         CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
             DKVideoSwitchTableDriver *driver = weakSelf;
@@ -495,20 +501,21 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         CFRunLoopWakeUp(CFRunLoopGetMain());
     }
 
-    // 第 0 帧直连 GPU RenderServer：在松手/启动当帧即刻预挂载目标视频 Cell 并提交 bounds.origin.y 硬件动画，
-    // 彻底根除滑行第 2~3 帧才首次出队实例化新视频 Cell 导致的起手顿挫！
+    // 松手时只接管已挂载的页面。目标尚未挂载时由真实滚动帧接续，
+    // 避免额外写入 1pt 偏移并强制整表布局。程序发起的跳页仍需预挂载。
     if (table.window && fabs(destY - startY) > 1.5) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [self interpolateMountedRowsInTable:table];
-        if (!_layerAnimating && _transitionGeneration == gen
+        if (isProgrammatic && !_layerAnimating && _transitionGeneration == gen
             && (![table respondsToSelector:@selector(inUpdating)] || !table.inUpdating)) {
             CGFloat nudgeY = startY + (destY > startY ? 1.0 : -1.0);
             _internalExpectedY = nudgeY;
             _internalSettingOffset = YES;
             table.contentOffset = CGPointMake(offsetX, nudgeY);
             _internalSettingOffset = NO;
-            [table layoutIfNeeded];
+            // A scroll delegate can synchronously replace the page or start another glide.
+            if (_transitionGeneration == gen && table.window) [table layoutIfNeeded];
             if (_transitionGeneration == gen && table.window) {
                 [self interpolateMountedRowsInTable:table];
             }
@@ -516,7 +523,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         [CATransaction commit];
     }
 
-    [self ensureAndResumeDisplayLinkForTable:table];
+    if (_transitionGeneration == gen) [self ensureAndResumeDisplayLinkForTable:table];
 }
 
 - (void)onTick:(CADisplayLink *)link {

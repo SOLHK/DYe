@@ -57,7 +57,7 @@ static void DKInsHomePauseUnderlyingReelsPlayers(UIView *root) {
         UIResponder *r = cur.nextResponder;
         if ((playVCCls && [r isKindOfClass:playVCCls]) || (mergeCls && [r isKindOfClass:mergeCls])) {
             if ([r respondsToSelector:@selector(pause)]) {
-                @try { [(id)r pause]; } @catch (__unused NSException *e) {}
+                @try { [(AWEPlayVideoViewController *)r pause]; } @catch (__unused NSException *e) {}
             }
         }
         [q addObjectsFromArray:cur.subviews];
@@ -176,7 +176,7 @@ static void DKInsHomeResumeVisibleReelsPlayer(UIView *root) {
             CGRect inWin = [cur convertRect:cur.bounds toView:root.window];
             CGRect inter = CGRectIntersection(inWin, winRect);
             if (CGRectGetHeight(inter) > CGRectGetHeight(winRect) * 0.45 && [r respondsToSelector:@selector(play)]) {
-                @try { [(id)r play]; } @catch (__unused NSException *e) {}
+                @try { [(AWEPlayVideoViewController *)r play]; } @catch (__unused NSException *e) {}
                 return;
             }
         }
@@ -312,28 +312,18 @@ void DKInstagramHomeFeedRefreshAppearance(void) {
 %end
 %end
 
+BOOL DKInstagramHomeCoversPlayer(UIViewController *player) {
+    if (!gDKInsHomeVisible || !DKInstagramHomeFeedIsVisible()) return NO;
+    UIView *view = player.viewIfLoaded;
+    UIView *host = gDKInsHomeHostVC.viewIfLoaded;
+    return host && view.window && [view isDescendantOfView:host];
+}
+
 %hook AWEPlayVideoViewController
-
-- (void)play {
-    if (DKInstagramHomeFeedIsVisible() && self.viewIfLoaded.window
-        && gDKInsHomeHostVC && [self.viewIfLoaded isDescendantOfView:gDKInsHomeHostVC.view]) {
-        return;
-    }
-    %orig;
+- (BOOL)play {
+    if (DKInstagramHomeCoversPlayer(self)) return NO;
+    return %orig;
 }
-
-%end
-
-%hook AWEDPlayerViewController_Merge
-
-- (void)play {
-    if (DKInstagramHomeFeedIsVisible() && self.viewIfLoaded.window
-        && gDKInsHomeHostVC && [self.viewIfLoaded isDescendantOfView:gDKInsHomeHostVC.view]) {
-        return;
-    }
-    %orig;
-}
-
 %end
 
 %ctor {

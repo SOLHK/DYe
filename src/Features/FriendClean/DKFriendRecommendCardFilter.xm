@@ -30,17 +30,23 @@ static BOOL DKIsFriendRecommendCard(id card) {
 static NSArray *DKFilterCardList(NSArray *list) {
     if (!DKPrefBool(DKKeyFriendRemoveRecommendCard) || ![list isKindOfClass:NSArray.class] || list.count == 0) return list;
 
-    NSIndexSet *drop = [list indexesOfObjectsPassingTest:^BOOL(id card, __unused NSUInteger index, __unused BOOL *stop) {
-        return DKIsFriendRecommendCard(card);
-    }];
-    NSArray *result = list;
-    if (drop.count) {
-        NSMutableArray *filtered = [list mutableCopy];
-        [filtered removeObjectsAtIndexes:drop];
-        result = filtered;
-        atomic_fetch_add(&gDKRemovedRecommendCards, drop.count);
+    // 无推荐卡时不创建索引集合或副本。命中后只复制保留项，保留原顺序。
+    NSMutableArray *filtered = nil;
+    NSUInteger index = 0;
+    for (id card in list) {
+        if (DKIsFriendRecommendCard(card)) {
+            if (!filtered) {
+                filtered = [NSMutableArray arrayWithCapacity:list.count - 1];
+                for (NSUInteger i = 0; i < index; i++) [filtered addObject:list[i]];
+            }
+        } else if (filtered) {
+            [filtered addObject:card];
+        }
+        index++;
     }
-    return result;
+    if (!filtered) return list;
+    atomic_fetch_add(&gDKRemovedRecommendCards, list.count - filtered.count);
+    return filtered;
 }
 
 NSString *DKFriendRecommendCardStatus(void) {

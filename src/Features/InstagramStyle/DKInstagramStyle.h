@@ -198,16 +198,13 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
 void DKInstagramVideoLayoutRefresh(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
+void DKInstagramCommentAppearanceRefresh(void);
 void DKInstagramAuthorPublishInfoRefresh(void);
 void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop);
 /// 120Hz 动态 Dock 连续帧轻量亚像素跟随（O(1) 更新作者卡纵向中心，零文字重测、零像素阶梯取整）。
 CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop);
-/// TikTok RenderServer 弹簧联动：单次更新作者卡目标位置并附加同频硬件 CASpringAnimation，零逐帧主线程开销。
-CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, CGFloat dockTop,
-                                                        BOOL animated, CGFloat omega0, CGFloat zeta,
-                                                        CGFloat initialVelocity, CGFloat duration);
 void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page);
 /// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
@@ -215,6 +212,7 @@ void DKInstagramPlayerControlsRefresh(void);
 void DKInstagramHomeFeedRefresh(void);
 void DKInstagramHomeFeedSetVisible(BOOL visible);
 BOOL DKInstagramHomeFeedIsVisible(void);
+BOOL DKInstagramHomeCoversPlayer(UIViewController *player);
 void DKInstagramMessagesRefresh(void);
 void DKInstagramMessagesRefreshAppearance(void);
 BOOL DKMessageSecondaryController(UIViewController *vc);
@@ -239,8 +237,6 @@ BOOL DKInstagramDockLineIsHidden(void);
 CGFloat DKInstagramDockCurrentShown(void);
 UIView *DKInstagramDockViewCurrent(void);
 BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
-void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
-                                         CGFloat windowX, NSTimeInterval timestamp);
 void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                            CGFloat velocityX, CGFloat velocityY,
                                            CGPoint windowPoint, NSTimeInterval timestamp);

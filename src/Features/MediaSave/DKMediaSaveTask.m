@@ -14,6 +14,7 @@
 #import "DKVideoQualityRuntime.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 __attribute__((constructor)) static void DKMediaSaveRegisterHaptic(void) {
     DKSettingsRegister(DKKeyMediaSaveHaptic, ^AWESettingItemModel *{
@@ -200,8 +201,12 @@ static NSString *DKFileSize(NSURL *file) {
 
 - (void)downloadPhoto:(DKMediaSaveItem *)item preferGIF:(BOOL)preferGIF done:(void (^)(NSString *, NSString *))done {
     if (self.cancelled) { done(@"已取消", nil); return; }
+    // 校验与完成都在下载器的同一串行队列上，成功的候选可直接交给相册。
+    __block NSData *validatedGIF = nil;
     [self.downloader fetch:item.primary accept:preferGIF ? @"image/gif" : DKImageAccept validate:^NSString *(NSURL *file) {
-        return preferGIF ? (DKMediaGIFValid(file) ? nil : @"响应不是完整 GIF") : DKImageCheck(file);
+        if (!preferGIF) return DKImageCheck(file);
+        validatedGIF = DKMediaValidatedGIFData(file);
+        return validatedGIF ? nil : @"响应不是完整 GIF";
     }
                 completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
         if (self.cancelled) { done(@"已取消", nil); return; }
@@ -211,9 +216,9 @@ static NSString *DKFileSize(NSURL *file) {
             return;
         }
         if (error) { done(error, nil); return; }
-        DKMediaFileType type = DKMediaSniff(file);
-        NSString *uti = nil;
-        NSData *data = DKMediaPhotoData(file, type, &uti);
+        DKMediaFileType type = validatedGIF ? DKMediaFileGIF : DKMediaSniff(file);
+        NSString *uti = validatedGIF ? UTTypeGIF.identifier : nil;
+        NSData *data = validatedGIF ?: DKMediaPhotoData(file, type, &uti);
         if (self.cancelled) { done(@"已取消", nil); return; }
         if (!data.length) { done([NSString stringWithFormat:@"本地转换失败（%@ 解码或图片编码失败）", DKMediaFileTypeName(type)], nil); return; }
         NSString *path = type == DKMediaFileGIF ? @"网络 GIF 原样保存"
@@ -464,8 +469,12 @@ static NSString *DKFileSize(NSURL *file) {
         NSString *ext = file.pathExtension.length ? file.pathExtension
             : ([url containsString:@"audio_mp4"] || [url containsString:@".m4a"] ? @"m4a" : @"mp3");
         NSURL *named = [self.directory URLByAppendingPathComponent:[@"music" stringByAppendingPathExtension:ext]];
-        [NSFileManager.defaultManager moveItemAtURL:file toURL:named error:nil];
+        if (![NSFileManager.defaultManager moveItemAtURL:file toURL:named error:nil]) {
+            done(@"无法整理下载文件", nil);
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.cancelled || self.finished) return;
             [self.timer invalidate];
             self.timer = nil;
             [self.hud showResult:DKMediaHUDStateSuccess title:@"音乐已下载" subtitle:nil];
@@ -483,7 +492,11 @@ static NSString *DKFileSize(NSURL *file) {
     [self.timer invalidate];
     self.timer = nil;
     [self.downloader cancel];
-    [NSFileManager.defaultManager removeItemAtURL:self.directory error:nil];
+    // 每个任务独占 UUID 目录，大相册的递归清理不占用主线程。
+    NSURL *directory = self.directory;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+    });
     if (self.cancelled) {
         NSString *saved = self.saved ? [NSString stringWithFormat:@"已保存 %lu 项", (unsigned long)self.saved] : nil;
         [self.hud showResult:DKMediaHUDStateCancelled title:self.audioOnly ? @"已取消下载" : @"已取消保存" subtitle:saved];

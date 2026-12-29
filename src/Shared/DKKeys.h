@@ -272,7 +272,8 @@ static NSString *const DKKeyHDRInfo = @"DYKillerHDRInfo";
 static NSString *const DKKeyHDRFollow = @"DYKillerHDRFollow";
 static NSString *const DKKeyHDRProgress = @"DYKillerHDRProgress";
 static NSString *const DKKeyHDRTop = @"DYKillerHDRTop";
-static NSString *const DKKeyHDRDock = @"DYKillerHDRDock";
+static NSString *const DKKeyHDRDockIcons = @"DYKillerHDRDockIcons";
+static NSString *const DKKeyHDRDockText = @"DYKillerHDRDockText";
 
 // 主页作品信息，与播放页的开关独立。
 static NSString *const DKKeyProfileHideRelativeTime = @"DYKillerProfileHideRelativeTime";

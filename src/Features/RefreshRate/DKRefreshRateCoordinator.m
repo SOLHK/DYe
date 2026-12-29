@@ -90,6 +90,8 @@ static BOOL gUIUpdateLinkSupported = NO;
 static BOOL gUIUpdateLinkActive = NO;
 
 // 严格分口径的环形缓冲统计：appRequestLink vs UIUpdateLink vs 真实 UI 动画回调。
+// Frame sampling must never wait on display-link registration, object lookup or host intent writes.
+static os_unfair_lock gFrameSampleLock = OS_UNFAIR_LOCK_INIT;
 static DKRefreshRateRing gAppRequestRing;
 static DKRefreshRateRing gUpdateLinkRing;
 static DKRefreshRateRing gUIObservedRing;
@@ -670,9 +672,8 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
         return;
     }
     if (@available(iOS 15.0, *)) {
-        BOOL mediaLayer = DKRefreshIsExcludedMediaLayer(self);
-        double effectiveDuration = DKRefreshEffectiveAnimationDuration(anim);
-        if (!DKRefreshRateShouldApplyToAnimation(effectiveDuration, anim.repeatCount, mediaLayer ? 1 : 0)) {
+        if (DKRefreshIsExcludedMediaLayer(self)
+            || !DKRefreshRateShouldApplyToAnimation(DKRefreshEffectiveAnimationDuration(anim), anim.repeatCount, 0)) {
             atomic_fetch_add_explicit(&gCAAnimSkippedCount, 1, memory_order_relaxed);
             if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, anim, key);
             return;
@@ -1230,9 +1231,10 @@ void DKRefreshRateProbeHostAdaptersNow(void) {
 @implementation DKRefreshRateAppLinkProxy
 - (void)onAppRefreshTick:(CADisplayLink *)link {
     int expected = atomic_load_explicit(&gActiveTargetFPS, memory_order_acquire);
-    os_unfair_lock_lock(&gRefreshLock);
-    DKRefreshRateRingRecord(&gAppRequestRing, link.timestamp, expected);
-    os_unfair_lock_unlock(&gRefreshLock);
+    CFTimeInterval timestamp = link.timestamp;
+    os_unfair_lock_lock(&gFrameSampleLock);
+    DKRefreshRateRingRecord(&gAppRequestRing, timestamp, expected);
+    os_unfair_lock_unlock(&gFrameSampleLock);
 }
 @end
 
@@ -1241,9 +1243,9 @@ static void DKRefreshUpdateAppRequestLinkOnMain(BOOL active, int hwMaxFPS) {
         if (gAppRequestLink && !gAppRequestLink.paused) {
             gAppRequestLink.paused = YES;
         }
-        os_unfair_lock_lock(&gRefreshLock);
+        os_unfair_lock_lock(&gFrameSampleLock);
         DKRefreshRateRingResetClock(&gAppRequestRing);
-        os_unfair_lock_unlock(&gRefreshLock);
+        os_unfair_lock_unlock(&gFrameSampleLock);
         return;
     }
 
@@ -1276,9 +1278,9 @@ static void DKRefreshUpdateAppRequestLinkOnMain(BOOL active, int hwMaxFPS) {
     DKRefreshRange range = DKRefreshRateRangeForClient(DKRefreshRateClientAppRequest, 1, 1, hwMaxFPS);
     DKRefreshWriteRangeDirect(gAppRequestLink, range, hwMaxFPS);
     if (gAppRequestLink.paused) {
-        os_unfair_lock_lock(&gRefreshLock);
+        os_unfair_lock_lock(&gFrameSampleLock);
         DKRefreshRateRingResetClock(&gAppRequestRing);
-        os_unfair_lock_unlock(&gRefreshLock);
+        os_unfair_lock_unlock(&gFrameSampleLock);
         gAppRequestLink.paused = NO;
     }
 }
@@ -1319,9 +1321,9 @@ static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, NO);
         }
         gUIUpdateLinkActive = NO;
-        os_unfair_lock_lock(&gRefreshLock);
+        os_unfair_lock_lock(&gFrameSampleLock);
         DKRefreshRateRingResetClock(&gUpdateLinkRing);
-        os_unfair_lock_unlock(&gRefreshLock);
+        os_unfair_lock_unlock(&gFrameSampleLock);
         return;
     }
 
@@ -1344,9 +1346,9 @@ static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS) {
                 if (!info || ![info respondsToSelector:modelTimeSEL]) return;
                 CFTimeInterval t = ((CFTimeInterval (*)(id, SEL))objc_msgSend)(info, modelTimeSEL);
                 int expected = atomic_load_explicit(&gActiveTargetFPS, memory_order_acquire);
-                os_unfair_lock_lock(&gRefreshLock);
+                os_unfair_lock_lock(&gFrameSampleLock);
                 DKRefreshRateRingRecord(&gUpdateLinkRing, t, expected);
-                os_unfair_lock_unlock(&gRefreshLock);
+                os_unfair_lock_unlock(&gFrameSampleLock);
             };
             ((void (*)(id, SEL, id))objc_msgSend)(link, addActionSEL, handler);
             ((void (*)(id, SEL, BOOL))objc_msgSend)(link, setContSEL, YES);
@@ -1358,9 +1360,9 @@ static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS) {
         ((void (*)(id, SEL, CAFrameRateRange))objc_msgSend)(gUIUpdateLink, setRangeSEL, ca);
         ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setContSEL, YES);
         if (!gUIUpdateLinkActive) {
-            os_unfair_lock_lock(&gRefreshLock);
+            os_unfair_lock_lock(&gFrameSampleLock);
             DKRefreshRateRingResetClock(&gUpdateLinkRing);
-            os_unfair_lock_unlock(&gRefreshLock);
+            os_unfair_lock_unlock(&gFrameSampleLock);
         }
         ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, YES);
         gUIUpdateLinkActive = YES;
@@ -1475,25 +1477,24 @@ void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen
     }
 }
 
-static CFTimeInterval sLastRecordedUIAnimTs = 0.0;
-
 void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger expectedFPS) {
-    double dtMs = (sLastRecordedUIAnimTs > 0.0 && timestamp > sLastRecordedUIAnimTs) ? ((timestamp - sLastRecordedUIAnimTs) * 1000.0) : 0.0;
-    sLastRecordedUIAnimTs = timestamp;
-    os_unfair_lock_lock(&gRefreshLock);
+    os_unfair_lock_lock(&gFrameSampleLock);
+    double previous = gUIObservedRing.lastTimestamp;
     DKRefreshRateRingRecord(&gUIObservedRing, timestamp, (int)expectedFPS);
-    os_unfair_lock_unlock(&gRefreshLock);
-    if (dtMs > 12.5 && dtMs < 5000.0) {
-        double expMs = (expectedFPS > 0) ? (1000.0 / (double)expectedFPS) : (1000.0 / 120.0);
-        DKDiagnosticRecordHitch(dtMs, expMs, @"refresh_rate_ui_anim", @"ui_displaylink");
+    os_unfair_lock_unlock(&gFrameSampleLock);
+    if (previous <= 0.0 || timestamp <= previous) return;
+    double dtMs = (timestamp - previous) * 1000.0;
+    int fps = expectedFPS > 0 ? (int)expectedFPS : 120;
+    double expectedMs = 1000.0 / fps;
+    if (dtMs < 5000.0 && dtMs > fmax(12.5, 1.5 * expectedMs)) {
+        DKDiagnosticRecordHitch(dtMs, expectedMs, @"refresh_rate_ui_anim", @"ui_displaylink");
     }
 }
 
 void DKRefreshRateResetUIAnimationClock(void) {
-    sLastRecordedUIAnimTs = 0.0;
-    os_unfair_lock_lock(&gRefreshLock);
+    os_unfair_lock_lock(&gFrameSampleLock);
     DKRefreshRateRingResetClock(&gUIObservedRing);
-    os_unfair_lock_unlock(&gRefreshLock);
+    os_unfair_lock_unlock(&gFrameSampleLock);
 }
 
 static void DKRefreshReconcileOnMain(void) {
@@ -1732,13 +1733,15 @@ NSString *DKRefreshRateDiagnostics(void) {
                 break;
         }
     }
-    appRingCopy = gAppRequestRing;
-    updateRingCopy = gUpdateLinkRing;
-    uiRingCopy = gUIObservedRing;
     BOOL hostDegradeKnown = gHostDisableDegradeKnown;
     BOOL hostDegradeOrig = gHostLatestDisableDegrade;
     os_unfair_lock_unlock(&gRefreshLock);
 
+    os_unfair_lock_lock(&gFrameSampleLock);
+    appRingCopy = gAppRequestRing;
+    updateRingCopy = gUpdateLinkRing;
+    uiRingCopy = gUIObservedRing;
+    os_unfair_lock_unlock(&gFrameSampleLock);
     DKRefreshRateRingSummary appStats = DKRefreshRateRingSummarize(&appRingCopy);
     DKRefreshRateRingSummary updateStats = DKRefreshRateRingSummarize(&updateRingCopy);
     DKRefreshRateRingSummary uiStats = DKRefreshRateRingSummarize(&uiRingCopy);

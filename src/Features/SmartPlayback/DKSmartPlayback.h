@@ -69,6 +69,8 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 - (double)resumePositionForAwemeID:(nullable NSString *)awemeID duration:(double)durationSeconds;
 - (void)clearPositionForAwemeID:(nullable NSString *)awemeID;
 - (NSUInteger)count;
+// 切换作品只排队写最新快照。退后台、清空和显式保存仍使用同步 flush。
+- (void)requestFlush;
 - (void)flush;
 - (void)clearAll;
 @end

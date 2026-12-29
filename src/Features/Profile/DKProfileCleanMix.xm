@@ -66,10 +66,9 @@ static AWEProfileMixCollectionViewCell *DKMixParentCell(UIView *view) {
     return nil;
 }
 
-static UICollectionView *DKMixParentList(UIView *mix) {
-    UIView *start = (UIView *)DKMixParentCell(mix) ?: mix;
+static UICollectionView *DKMixParentList(UIView *start) {
     for (UIView *v = start.superview; v; v = v.superview) {
-        if ([v isKindOfClass:UICollectionView.class] && v != mix) return (UICollectionView *)v;
+        if ([v isKindOfClass:UICollectionView.class]) return (UICollectionView *)v;
     }
     return nil;
 }
@@ -224,7 +223,7 @@ static void DKMixUpdateItemClassification(UICollectionView *mix,
                                           BOOL hideManager) {
     if (!cell || !path || ![cell isKindOfClass:%c(AWEProfileMixItemCollectionViewCell)]) return;
     NSString *title = cell.titleLabel.text;
-    if (!title.length) title = cell.accessibilityLabel;
+    if (!title.length && (hidePrivate || hideManager)) title = cell.accessibilityLabel;
     BOOL remove = (hidePrivate && [title isEqualToString:@"私密作品"])
                || (hideManager && [title isEqualToString:@"合集管理"]);
     if (remove) [hidden addObject:path];
@@ -259,7 +258,7 @@ static void DKMixSync(UICollectionView *mix) {
         [mix.collectionViewLayout invalidateLayout];
     }
     AWEProfileMixCollectionViewCell *mixCell = DKMixParentCell(mix);
-    UICollectionView *list = DKMixParentList(mix);
+    UICollectionView *list = DKMixParentList((UIView *)mixCell ?: mix);
     BOOL empty = hidden.count && secCount == 1 && itemCount > 0 && itemCount == (NSInteger)hidden.count;
     DKMixApplyCellCollapsed(mixCell, mix, empty);
     if (list) {

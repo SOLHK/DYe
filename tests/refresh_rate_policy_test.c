@@ -203,6 +203,17 @@ static void test_ring_buffer_telemetry(void) {
     CHECK(fabs(s.p50Ms - 1000.0 / 120.0) < 0.05);
     CHECK(fabs(s.estimatedHz - 120.0) < 1.0);
     CHECK(s.maxMs >= 31.9 && s.maxMs <= 32.1);
+
+    DKRefreshRateRingReset(&ring);
+    DKRefreshRateRingRecord(&ring, t, 120);
+    DKRefreshRateRingRecord(&ring, t, 120);
+    DKRefreshRateRingRecord(&ring, t - 0.012, 120);
+    DKRefreshRateRingRecord(&ring, t + 1.0 / 120.0, 120);
+    CHECK(ring.totalCallbacks == 4 && ring.sampleCount == 1);
+    CHECK(ring.hitchCount == 0 && fabs(ring.intervalsMs[0] - 1000.0/120.0) < 1e-6);
+    CHECK(!DKRefreshRateIsHitch(1000.0 / 60.0, 60));
+    CHECK(DKRefreshRateIsHitch(1000.0 / 60.0, 120));
+    CHECK(DKRefreshRateIsHitch(1000.0 / 30.0, 60));
 }
 
 int main(void) {

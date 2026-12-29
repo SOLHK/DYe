@@ -61,11 +61,15 @@ static BOOL DKUnreadBadgeRemoved(UIView *badge) {
 static UIView *DKUnreadBadgeApply(DUXBadge *badge) {
     UIView *container = nil;
     NSString *key = DKUnreadBadgeRegion(badge, &container);
-    if (!key) return nil;
+    NSNumber *hostHidden = objc_getAssociatedObject(badge, &kDKUnreadBadgeHostHiddenKey);
+    if (!key) {
+        // 红点随复用离开接管区域时交还宿主原值。
+        if (hostHidden) badge.hidden = hostHidden.boolValue;
+        return nil;
+    }
     if (!gDKUnreadBadges) gDKUnreadBadges = [NSHashTable weakObjectsHashTable];
     [gDKUnreadBadges addObject:badge];
 
-    NSNumber *hostHidden = objc_getAssociatedObject(badge, &kDKUnreadBadgeHostHiddenKey);
     BOOL removed = DKPrefBool(key);
     if (removed == (hostHidden != nil)) return nil;
     badge.hidden = removed ? badge.isHidden : hostHidden.boolValue;
@@ -113,12 +117,14 @@ NSString *DKUnreadBadgeStatus(void) {
 %hook DUXBadge
 
 - (void)setHidden:(BOOL)hidden {
+    NSNumber *hostHidden = objc_getAssociatedObject(self, &kDKUnreadBadgeHostHiddenKey);
     if (DKUnreadBadgeRemoved(self)) {
-        objc_setAssociatedObject(self, &kDKUnreadBadgeHostHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!hostHidden || hostHidden.boolValue != hidden)
+            objc_setAssociatedObject(self, &kDKUnreadBadgeHostHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         %orig(YES);
         return;
     }
-    objc_setAssociatedObject(self, &kDKUnreadBadgeHostHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (hostHidden) objc_setAssociatedObject(self, &kDKUnreadBadgeHostHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
 }
 

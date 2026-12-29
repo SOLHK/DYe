@@ -28,6 +28,7 @@ static UILabel *DKPromptLabel(CGFloat size, UIFontWeight weight, NSInteger lines
 }
 
 static void DKPromptSetText(UILabel *label, NSString *text, CGFloat lineHeight) {
+    if ((!text.length && !label.text.length) || [label.text isEqualToString:text]) return;
     if (!text.length) {
         label.attributedText = nil;
         label.text = nil;
@@ -184,11 +185,13 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
 }
 
 - (void)setDisabledActions:(NSSet<NSString *> *)disabledActions {
+    if ([_disabledActions isEqualToSet:disabledActions]) return;
     _disabledActions = [disabledActions copy] ?: [NSSet set];
     [self dk_updateActions];
 }
 
 - (void)setCardActionDisabled:(BOOL)cardActionDisabled {
+    if (_cardActionDisabled == cardActionDisabled) return;
     _cardActionDisabled = cardActionDisabled;
     [self dk_updateActions];
 }
@@ -438,8 +441,11 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    BOOL resized = !CGSizeEqualToSize(self.shadowView.bounds.size, self.bounds.size);
     self.shadowView.frame = self.bounds;
-    self.shadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:21.0].CGPath;
+    if (resized || !self.shadowView.layer.shadowPath) {
+        self.shadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:21.0].CGPath;
+    }
     self.material.frame = self.bounds;
     self.contentView.frame = self.bounds;
     self.transitionSnapshot.frame = self.bounds;
@@ -533,7 +539,7 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
     BOOL materialChanged = kind != self.materialKind || style != self.style;
     self.materialKind = kind;
     self.style = style;
-    [self dk_configureMaterial];
+    if (entering || materialChanged) [self dk_configureMaterial];
     if (self.superview != window) {
         [self removeFromSuperview];
         [window addSubview:self];
@@ -592,7 +598,8 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
         [UIView animateWithDuration:0.25 delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState |
             UIViewAnimationOptionAllowUserInteraction | curve animations:changes completion:completion];
     }
-    if (!entering && animate && previousShadow && !self.shadowView.hidden) {
+    if (!entering && animate && previousShadow && !self.shadowView.hidden
+        && (__bridge CGPathRef)previousShadow != self.shadowView.layer.shadowPath) {
         CABasicAnimation *shadow = [CABasicAnimation animationWithKeyPath:@"shadowPath"];
         shadow.fromValue = previousShadow;
         shadow.duration = 0.25;

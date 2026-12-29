@@ -1068,8 +1068,9 @@ static void DKNoteSyncCollectionViewSurface(UICollectionView *cv, BOOL dark) {
             DKNoteSyncSingleListElement(sub, YES);
         }
     }
+    // 直接子 cell 已按 UICollectionReusableView 处理，补齐宿主另包容器的可见 cell。
     for (UICollectionViewCell *cell in cv.visibleCells) {
-        DKNoteSyncSingleListElement(cell, YES);
+        if (cell.superview != cv) DKNoteSyncSingleListElement(cell, YES);
     }
 }
 

@@ -72,8 +72,6 @@ CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window);
 CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(UIWindow *window);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
-void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
-                                      CGFloat windowX, NSTimeInterval timestamp);
 void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                          CGFloat velocityX, CGFloat velocityY,
                                          CGPoint windowPoint, NSTimeInterval timestamp);

@@ -301,16 +301,17 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
 }
 
 - (void)setActive:(BOOL)active animated:(BOOL)animated {
-    BOOL changed = (_active != active);
+    // 相同状态的布局同步不覆盖 HDR 描边，也不中断正在播放的点按动画。
+    if (_active == active) return;
     _active = active;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [self applyStaticColorsWithScale24:0.0];
     [CATransaction commit];
-    if (changed && self.window) DKHDRRebind();
+    if (self.window) DKHDRRebind();
 
-    if (!animated || !changed || UIAccessibilityIsReduceMotionEnabled()) {
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
         [_containerLayer removeAnimationForKey:@"dk.insPop"];
         return;
     }
@@ -489,6 +490,7 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
 
     UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
     fmt.opaque = NO;
+    fmt.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt]
         imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextRef c = ctx.CGContext;

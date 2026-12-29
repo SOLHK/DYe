@@ -26,6 +26,8 @@ static NSUInteger gDKPaletteSerial;
 @property(nonatomic, copy) NSString *configuration;
 @property(nonatomic, copy) NSString *renderKey;
 @property(nonatomic) BOOL applied;
+@property(nonatomic) CGFloat nativeWidth;
+@property(nonatomic, strong) UIFont *measuredFont;
 @end
 @implementation DKDanmakuLabelState @end
 
@@ -71,6 +73,8 @@ static AWEDanmakuDiggNumView *DKDigg(AWEDanmakuItemCommonView *owner) {
 }
 
 static void DKCapture(AWEDanmakuContentLabel *label, DKDanmakuLabelState *state) {
+    state.nativeWidth = 0;
+    state.measuredFont = nil;
     state.nativeAttributed = label.attributedText;
     state.nativeText = label.text;
     state.nativeColor = label.textColor;
@@ -199,7 +203,8 @@ static NSString *DKGradientColors(void) {
 }
 
 static NSString *DKConfiguration(DKColorSchemeMode mode) {
-    return DKColorSchemeSignature(mode, DKFixedColor(), DKGradientColors());
+    return DKColorSchemeSignature(mode, mode == DKColorSchemeFixed ? DKFixedColor() : nil,
+                                  mode == DKColorSchemeCustomGradient ? DKGradientColors() : nil);
 }
 
 // create 为 NO 时只更新已接管的条目：上轨道、原生单独写入这类时机不新建状态，配色只随新条目或设置刷新生成。
@@ -222,18 +227,28 @@ static void DKApply(AWEDanmakuItemCommonView *owner, BOOL create) {
         DKCapture(label, state);
         objc_setAssociatedObject(label, &kDKStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    NSAttributedString *native = state.nativeAttributed;
-    if (!native) native = [[NSAttributedString alloc] initWithString:state.nativeText ?: @"" attributes:@{ NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:14] }];
-    if (!native.length) return;
-    DKColorSchemeMode mode = DKColorSchemeStoredMode(DKKeyDanmakuColorMode);
-    NSString *configuration = DKConfiguration(mode);
-    BOOL configurationChanged = ![state.configuration isEqual:configuration];
-    if (configurationChanged) {
-        state.palette = DKColorSchemePalette(mode, DKFixedColor(), DKGradientColors(), gDKPaletteSerial++);
-        state.configuration = configuration;
+    if (!(state.nativeAttributed ? state.nativeAttributed.length : state.nativeText.length)) return;
+    NSString *configuration = state.configuration;
+    if (create || !configuration) {
+        DKColorSchemeMode mode = DKColorSchemeStoredMode(DKKeyDanmakuColorMode);
+        NSString *fixed = mode == DKColorSchemeFixed ? DKFixedColor() : nil;
+        NSString *gradient = mode == DKColorSchemeCustomGradient ? DKGradientColors() : nil;
+        configuration = DKColorSchemeSignature(mode, fixed, gradient);
+        if (![state.configuration isEqual:configuration]) {
+            state.palette = DKColorSchemePalette(mode, fixed, gradient, gDKPaletteSerial++);
+            state.configuration = configuration;
+        }
     }
-    CGFloat width = [native boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
-                                        options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading context:nil].size.width;
+    // 点赞心形和数字单独布局时复用原文测宽，正文写入和复用均经 DKCapture 失效。
+    UIFont *font = state.nativeAttributed ? nil : label.font;
+    if (state.nativeWidth <= 0 || font != state.measuredFont) {
+        NSAttributedString *native = state.nativeAttributed ?: [[NSAttributedString alloc]
+            initWithString:state.nativeText attributes:@{ NSFontAttributeName: font ?: [UIFont systemFontOfSize:14] }];
+        state.nativeWidth = [native boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
+            options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading context:nil].size.width;
+        state.measuredFont = font;
+    }
+    CGFloat width = state.nativeWidth;
     CGRect body = [label convertRect:label.bounds toView:owner];
     CGFloat start = CGRectGetMinX(body);
     CGFloat span = MAX(1, width);

@@ -275,6 +275,10 @@ int main(void) {
         }
         DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_burst" duration:120.0] - (5.0 + 29 * 1.6)) < 0.001,
                  @"Memory immediately reflects latest burst position");
+        uint64_t beforeExit = engine.progressStore.revision;
+        [engine.progressStore requestFlush];
+        [engine.progressStore requestFlush];
+        DKAssert(engine.progressStore.revision == beforeExit, @"Exiting a page must not advance the progress revision");
         [engine flushProgressStore];
         NSUInteger writesAfterFlush = store.writeCount - writesBeforeBurst;
         DKAssert(writesAfterFlush <= 3 && engine.progressStore.persistedRevision == engine.progressStore.revision,
@@ -297,6 +301,14 @@ int main(void) {
         [engine flushProgressStore];
         DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_tail" duration:60.0]) < 0.001,
                  @"Near-end progress auto-clears");
+        for (int i = 0; i < 52; i++) {
+            [engine.progressStore recordPosition:8 duration:60 forAwemeID:[NSString stringWithFormat:@"cap%d", i] now:3000 + i];
+        }
+        DKAssert(engine.progressStore.count == 50 &&
+                 [engine.progressStore resumePositionForAwemeID:@"cap1" duration:60] == 0 &&
+                 [engine.progressStore resumePositionForAwemeID:@"cap2" duration:60] == 8,
+                 @"Capacity evicts oldest positions only");
+        [engine.progressStore requestFlush];
         [engine.progressStore clearAll];
         DKSmartPlaybackProgressStore *afterClear = [[DKSmartPlaybackProgressStore alloc] initWithStore:store];
         DKAssert(afterClear.count == 0, @"clearAll flushes empty state to backing store");

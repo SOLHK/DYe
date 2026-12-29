@@ -61,9 +61,19 @@ static NSMutableSet<NSString *> *DKInFlight(void) {
 
 // 「用户名|地名 ID」→ 失败时间。
 static NSMutableDictionary<NSString *, NSDate *> *DKFailures(void) {
-    static NSMutableDictionary *failures;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ failures = [NSMutableDictionary dictionary]; });
+    static NSMutableDictionary<NSString *, NSDate *> *failures;
+    static NSTimeInterval nextSweep;
+    if (!failures) failures = [NSMutableDictionary dictionary];
+    // 查询和完成回调均在主线程。保留逐项十分钟的重试边界，批量释放不再访问的过期项。
+    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+    if (now >= nextSweep) {
+        nextSweep = now + kDKGeoNamesRetryInterval;
+        for (NSString *key in failures.allKeys) {
+            if (now - failures[key].timeIntervalSinceReferenceDate >= kDKGeoNamesRetryInterval) {
+                [failures removeObjectForKey:key];
+            }
+        }
+    }
     return failures;
 }
 

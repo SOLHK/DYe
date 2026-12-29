@@ -218,9 +218,9 @@ static void DKDetachBackdrop(UIViewController *panel) {
 // 这正是 beta16 → beta17 花了两轮才分清的那个问题。
 %hook AWEDPlayerViewController_Merge
 
-- (void)pause {
-    if (DKCommentFreezeOn() && DKCommentFullPanelOnScreen()) gPauseHits++;
-    %orig;
+- (BOOL)pause {
+    if (DKCommentFullPanelOnScreen() && DKCommentFreezeOn()) gPauseHits++;
+    return %orig;
 }
 
 %end

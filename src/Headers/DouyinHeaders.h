@@ -177,8 +177,10 @@
 - (BOOL)isInLandscapeFeedStatus;
 - (void)videoDidShrink;
 - (BOOL)isPlaying;
-- (void)play;                                                       // 真正的播放入口，经 videoShouldPlay
-- (void)pause;
+- (BOOL)play;                                                       // 真正的播放入口，经 videoShouldPlay
+- (BOOL)pause;
+- (BOOL)isPausedByUserClick;
+- (BOOL)pauseBySingleClick;
 - (BOOL)shouldPreventPlay;                                          // videoShouldPlay 的第一条判据
 - (BOOL)videoShouldPlay;                                            // 播放前的总闸门
 @end
@@ -187,6 +189,8 @@
 // playerWillLoopPlaying: 是播放引擎的循环回调，本类自己实现（发 OnPlayerWillLoopPlayingEvent、
 // 写 loopTimes、finishLogIfNeeded），播完一遍必到；它是 Merge 的子控制器。
 @interface AWEPlayVideoViewController : UIViewController
+- (BOOL)play;
+- (BOOL)pause;
 @property (nonatomic, strong) UIView *playerBackgroundView;
 - (UIView *)getPlayerBackgroundView;
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot;
@@ -476,11 +480,11 @@
 @property (nonatomic, assign) CGRect frame;
 @end
 
-// 首页弹幕业务控制器。viewDidLayoutSubviews 用弹幕容器父视图的 bounds 与 lastDanmakuContainerBounds
+// 首页弹幕业务控制器。viewDidLayoutSubviews 用弹幕容器父视图的 bounds.size 与 lastDanmakuContainerBounds
 // 比较，不同即重新布局弹幕，并经容器控制器 pause → clearAllDisplayingDanmakus → play 重新开始。
 @interface AWEDanmakuFeedController : NSObject
 @property (nonatomic, readonly) UIView *danmakuContainerView;
-@property (nonatomic, assign) CGRect lastDanmakuContainerBounds;
+@property (nonatomic, assign) CGSize lastDanmakuContainerBounds;
 @end
 
 @interface AWEListKitMagicCollectionView : UICollectionView

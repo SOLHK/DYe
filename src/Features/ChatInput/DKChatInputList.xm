@@ -18,7 +18,6 @@
 #import <objc/runtime.h>
 
 static Class sDKChatTextKitLabelCls = Nil;
-static BOOL gDKChatWritingAsyncLayerContents = NO;
 
 static UIView *DKChatFindTextKitLabelForLayer(CALayer *layer) {
     if (!layer || !sDKChatTextKitLabelCls) return nil;
@@ -332,20 +331,10 @@ static CGRect DKChatListTipsFrame(UIView *tips, CGRect frame) {
 %group DKChatDarkBubbleAsyncLayerHooks
 %hook DKChatTextKitAsyncLayerHookTarget
 - (void)setContents:(id)contents {
-    if (!gDKChatWritingAsyncLayerContents && contents
-        && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+    if (NSThread.isMainThread) {
         CALayer *layer = (CALayer *)self;
         UIView *ownerLabel = DKChatFindTextKitLabelForLayer(layer);
-        if (ownerLabel && DKChatBubbleHasDarkSolidBacking(ownerLabel)) {
-            CGImageRef whiteCG = DKChatCreateWhiteBubbleTextCGImage((__bridge CGImageRef)contents);
-            if (whiteCG) {
-                id whiteObj = (__bridge_transfer id)whiteCG;
-                gDKChatWritingAsyncLayerContents = YES;
-                %orig(whiteObj);
-                gDKChatWritingAsyncLayerContents = NO;
-                return;
-            }
-        }
+        if (ownerLabel) contents = DKChatBubbleLayerContents(layer, contents, contents && DKChatBubbleHasDarkSolidBacking(ownerLabel));
     }
     %orig(contents);
 }

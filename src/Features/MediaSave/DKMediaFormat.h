@@ -28,8 +28,8 @@ NSString *DKMediaFileExtension(NSURL *file);
 BOOL DKMediaVideoPlayable(NSURL *file, NSString **codec);
 BOOL DKMediaVideoHasAudio(NSURL *file);
 NSUInteger DKMediaFrameCount(NSURL *file);
-// 验证真实 GIF 类型、完整解码状态及每帧的可解码性。
-BOOL DKMediaGIFValid(NSURL *file);
+// 返回通过容器和逐帧解码校验的同一份原始 GIF，失败返回 nil。
+NSData *DKMediaValidatedGIFData(NSURL *file);
 // 多帧图转 GIF（保留逐帧时长和循环次数）；缺帧或编码失败返回 nil。
 NSData *DKMediaGIFData(NSURL *file);
 // 首帧编码为 PNG（保留透明）。
