@@ -565,6 +565,11 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
 
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
            dirtyLanes:(DKFeedDockLaneMask)dirtyLanes {
+    [self measureInRoot:root left:left right:right related:related dirtyLanes:dirtyLanes allowStackLayout:YES];
+}
+
+- (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
+           dirtyLanes:(DKFeedDockLaneMask)dirtyLanes allowStackLayout:(BOOL)allowStackLayout {
     if (!NSThread.isMainThread || !root) return;
     CFTimeInterval start = CACurrentMediaTime();
     if (left.superview != root) left = nil;
@@ -603,7 +608,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             _laneValid[laneIndex] = NO;
             continue;
         }
-        if ((dirtyLanes & laneBit) && [lane isKindOfClass:UIStackView.class]
+        if (allowStackLayout && (dirtyLanes & laneBit) && [lane isKindOfClass:UIStackView.class]
             && !lane.hidden && CGRectGetWidth(lane.bounds) > 1.0) {
             BOOL needsStackLayout = NO;
             for (UIView *arranged in ((UIStackView *)lane).arrangedSubviews) {

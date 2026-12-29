@@ -1239,7 +1239,8 @@ void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page) {
     DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
     NSString *curID = DKInsAuthorItemID(vc);
     NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
-    if (!card || (curID.length && ![curID isEqualToString:syncedID]) || (curID.length && ![curID isEqualToString:card.awemeID])) {
+    if (!card || card.superview != vc.view
+        || (curID.length && (![curID isEqualToString:syncedID] || ![curID isEqualToString:card.awemeID]))) {
         BOOL prevNotify = gDKInsAuthorNotifyingProgress;
         gDKInsAuthorNotifyingProgress = YES;
         DKInsSyncAuthorOverlay(vc, YES);
@@ -1307,7 +1308,7 @@ CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat 
     CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
     CGPoint center = card.center;
     if (fabs(center.y - targetCenterY) <= 0.04 && card.progressAnchor.x > 0.0) return liveAvatarTop;
-    [card.layer removeAnimationForKey:@"position"];
+    if ([card.layer animationForKey:@"position"]) [card.layer removeAnimationForKey:@"position"];
     card.center = CGPointMake(center.x, targetCenterY);
     card.progressAnchor = CGPointMake(rootH, clampedBottom);
     card.lastAvatarTop = liveAvatarTop;
@@ -1335,6 +1336,7 @@ void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadDat
     if (!vc || !vc.isViewLoaded) return;
     UIView *root = vc.view;
     if (root.window && root.window.windowLevel != UIWindowLevelNormal) return;
+    if (DKInstagramAuthorOverlayActive() && DKProgressDeferClippedAuthor(vc)) return;
 
     if (!gInsAuthorVCs) gInsAuthorVCs = [NSHashTable weakObjectsHashTable];
     [gInsAuthorVCs addObject:vc];
@@ -1590,6 +1592,7 @@ void DKInsLayoutBoundAuthor(AWEPlayInteractionViewController *page) {
     if (!page.isViewLoaded) return;
     UIView *root = page.view;
     if (DKInstagramAuthorOverlayActive()) {
+        if (DKProgressDeferClippedAuthor(page)) return;
         DKInstagramAuthorView *card = objc_getAssociatedObject(page, &kDKInsAuthorViewKey);
         NSValue *prevSizeVal = objc_getAssociatedObject(page, &kDKInsLastLaidOutRootSizeKey);
         NSString *curID = DKInsAuthorItemID(page);
@@ -1785,6 +1788,12 @@ static void DKInsOffscreenPrebindCellModel(id owner, id model) {
     if (!ic) return;
     DKInsBindPendingInteractionModel(ic, model);
     if (model && ic.isViewLoaded) {
+        // 同一次复用会经过 cell 和 cellVC 两层配置。拖动中保留宿主延迟绑定，
+        // 未挂窗的页交给 willDisplay，已挂窗的页只补齐缺失或换作品的作者卡。
+        if (DKInstagramDockMotionBusy()) {
+            if (ic.viewIfLoaded.window) DKInstagramAuthorEnsurePopulatedForPage(ic);
+            return;
+        }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [UIView performWithoutAnimation:^{
@@ -1963,7 +1972,11 @@ static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             [UIView performWithoutAnimation:^{
-                DKInsSyncAuthorOverlay(ic, YES);
+                if (tableView.dragging || tableView.decelerating || DKVideoSwitchSpeedIsAnimatingTable(tableView)) {
+                    DKInstagramAuthorEnsurePopulatedForPage(ic);
+                } else {
+                    DKInsSyncAuthorOverlay(ic, YES);
+                }
             }];
             [CATransaction commit];
         }

@@ -145,6 +145,13 @@ static void test_displaylink_classification(void) {
     CHECK(DKRefreshRateClassifyDisplayLink("GenericTarget", "renderVideoFrame:") == DKDisplayLinkClassMediaExcluded);
     CHECK(DKRefreshRateClassifyDisplayLink("GenericTarget", "encodeFrame:") == DKDisplayLinkClassMediaExcluded);
 
+    // Captured alongside the active feed Dock on 41.7. Only visual links get the UI override.
+    CHECK(DKRefreshRateClassifyDisplayLink("AWEUITaskDelaySpreadExecutor", "_displayLinkDidUpdate:") == DKDisplayLinkClassSchedulerExcluded);
+    CHECK(DKRefreshRateClassifyDisplayLink("DDanmakuTimeDriver", "displayLinkDidTriggered:") == DKDisplayLinkClassMediaExcluded);
+    CHECK(DKRefreshRateClassifyDisplayLink("DKDiagFrameTarget", "tick:") == DKDisplayLinkClassDiagnosticExcluded);
+    CHECK(DKRefreshRateClassifyDisplayLink("DKInsDockDisplayTarget", "step:") == DKDisplayLinkClassDyeOwned);
+    CHECK(DKRefreshRateClassifyDisplayLink("DDanmakuPlayerView", "tick:") == DKDisplayLinkClassUIEligible);
+
     // Diagnostic / FPS monitors excluded
     const char *diagClasses[] = {
         "YYFPSLabel", "AWEPerfFPSMonitor", "HMDMonitorManager",

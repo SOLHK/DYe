@@ -395,7 +395,23 @@ static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
            "NaN upperBottom (no visible content) remains valid");
 }
 
+static void test_partial_page_drag(void) {
+    // 440 x 956 viewport, 873 pt interaction view. Repeatedly expose the
+    // next video's top while the current video's controls remain on screen.
+    const double exposed[] = {1, 62, 105, 47, 3, 1, 120, 155, 45, 12, 0, 103};
+    for (unsigned i = 0; i < sizeof(exposed) / sizeof(exposed[0]); ++i) {
+        expect(DKProgressDockClippedBelow(exposed[i], 873, 490), "next rail is outside the viewport");
+        expect(!DKProgressDockClippedBelow(956 + exposed[i], 873, 490), "current rail follows the Dock");
+    }
+    expect(!DKProgressDockClippedBelow(219, 873, 490), "prepare before the next rail enters");
+    expect(!DKProgressDockClippedBelow(120, 873, 320), "a tall rail gets its own lead distance");
+    expect(!DKProgressDockClippedBelow(4, 873, 0), "unlaid out rail is not deferred");
+    expect(!DKProgressDockClippedBelow(4, 873, NAN), "unknown geometry is not deferred");
+    expect(!DKProgressDockClippedBelow(12, 0, 490), "unknown viewport is not deferred");
+}
+
 int main(void) {
+    test_partial_page_drag();
     double reserved = DKVideoHUDTrackReserve(2, 0, 0);
     const double track[] = {2, 2.5, 4, 3.25, 2};
     for (size_t i = 0; i < sizeof(track) / sizeof(track[0]); i++) {

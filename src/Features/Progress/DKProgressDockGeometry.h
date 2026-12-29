@@ -12,6 +12,14 @@ static const double DKProgressDockGap = 5.0;
 // (AWEAwemeDetailTableViewController) sitting above the bottom comment input bar.
 static const double DKDetailProgressGap = 8.0;
 
+// The incoming video's top edge can repeatedly cross the viewport during a
+// single drag. Wait while all bottom controls are clipped. Begin at least a
+// screen quarter early for tall controls, and never wait on an unknown layout.
+static inline int DKProgressDockClippedBelow(double visibleHeight, double pageHeight, double firstControlY) {
+    if (!(pageHeight > 0.0) || !(firstControlY > 0.0) || !isfinite(firstControlY)) return 0;
+    return visibleHeight < fmin(0.25 * pageHeight, firstControlY - 0.25 * pageHeight);
+}
+
 // The native track grows upward on pause (2 -> 4 pt). Keep the space
 // allocated to this video's HUD while letting the track itself resize.
 static inline double DKVideoHUDTrackReserve(double mounted, double reserved, int sameTrack) {

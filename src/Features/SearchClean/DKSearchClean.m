@@ -148,14 +148,16 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
         || DKSearchIsAnySearchLynxURL(props[@"originUrl"])
         || DKSearchIsAnySearchLynxURL(props[@"resolvedUrl"])
         || DKSearchIsAnySearchLynxURL(props[@"schema"]);
+    if (!anySearchLynx) return props;
+    // 商城搜索卡也可能命中 /search，保留原生模板及其所有主题字段。
     BOOL anyMallLynx = DKSearchIsAnyMallLynxURL(url)
         || DKSearchIsAnyMallLynxURL(props[@"originUrl"])
         || DKSearchIsAnyMallLynxURL(props[@"resolvedUrl"])
         || DKSearchIsAnyMallLynxURL(props[@"schema"]);
-    BOOL followSystemTheme = !DKAppearanceFollowsDouyin();
-    UIUserInterfaceStyle style = (anySearchLynx || anyMallLynx) ? DKPluginInterfaceStyle(nil) : UIUserInterfaceStyleUnspecified;
-    BOOL wantThemeSync = style != UIUserInterfaceStyleUnspecified && (anySearchLynx || anyMallLynx)
-        && (followSystemTheme || style == UIUserInterfaceStyleDark);
+    if (anyMallLynx) return props;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(nil);
+    BOOL wantThemeSync = style != UIUserInterfaceStyleUnspecified
+        && (!DKAppearanceFollowsDouyin() || style == UIUserInterfaceStyleDark);
     NSSet *hidden = middleProps ? DKSearchHiddenComponents() : nil;
     if (!hidden.count && !wantThemeSync) return props;
 
