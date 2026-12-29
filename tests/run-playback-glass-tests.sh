@@ -38,7 +38,7 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation "-DDK_VERSION=@\"${version}\"" \
-    "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
+    "${includes[@]}" tests/playback_glass_test.m tests/playback_author_fixture.mm "$build_dir/DKProgressUnderline.mm" \
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \
     "$build_dir/DKProgressOffset.mm" "$build_dir/DKRelatedBarOffset.mm" \
