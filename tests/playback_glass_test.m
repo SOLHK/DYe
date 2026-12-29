@@ -1713,6 +1713,14 @@ static void runSmartCleanPresentationTests(UIView *host) {
     [layout measureInRoot:root left:left right:nil related:nil];
     expect(near(layout.contentBottom, initiallyHiddenBottom),
            @"un-collapsing restores exact baseline spacing");
+    [layout measureConservativeInRoot:root left:left right:nil related:nil];
+    CGFloat expectedBottom = CGRectGetMaxY([timestamp convertRect:timestamp.bounds toView:root]);
+    expect(near(layout.contentBottom, expectedBottom),
+           @"conservative layout uses the lowest label, not the last added subview");
+    [left bringSubviewToFront:timestamp];
+    [layout measureInRoot:root left:left right:nil related:nil];
+    expect(near(layout.contentBottom, initiallyHiddenBottom),
+           @"changing draw order alone does not move the spacing anchor");
 
     upperCaption.alpha = 0.8;
     DKAdjustPresentationAlphaForOwner(upperCaption, @"owner.one", 0.5);

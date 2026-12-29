@@ -8,14 +8,14 @@
 
 ## 下载
 
-Dye 3.4.7 已同步至 main，提供 arm64 和 arm64e 两个独立自签 dylib。[GitHub Releases](https://github.com/SOLHK/DYe/releases) · [构建验证](https://github.com/SOLHK/DYe/actions)
+Dye 3.4.8 已同步至 main，提供 arm64 和 arm64e 两个独立自签 dylib。[GitHub Releases](https://github.com/SOLHK/DYe/releases) · [构建验证](https://github.com/SOLHK/DYe/actions)
 
-3.4.7 的 test 构建产物已发布，正式版由 main 完整验证通过后发布。
+3.4.8 的 test 构建产物已发布，正式版由 main 完整验证通过后发布。
 
-- [测试版 arm64](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.7/Dye_3.4.7_arm64.dylib)
-- [测试版 arm64e](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.7/Dye_3.4.7_arm64e.dylib)
+- [测试版 arm64](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.8/Dye_3.4.8_arm64.dylib)
+- [测试版 arm64e](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.8/Dye_3.4.8_arm64e.dylib)
 
-本版优化相邻视频布局、TikTok 底栏跟手及反向衔接、自定义翻页。包含 3.4.5 的 HDR 控件增强与 3.4.6 的全局交互、播放和布局性能修复。完整变更见 [更新日志](CHANGELOG.md)。
+本版优化反复拖动视频时的排版和调度，恢复商城原生浅色。包含 3.4.5 的 HDR 控件增强与 3.4.6 的全局交互、播放和布局性能修复。完整变更见 [更新日志](CHANGELOG.md)。
 
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
 当前已同步上游 [`0.7.4`](https://github.com/HierarchThurs/DYKiller/releases/tag/DYKiller_0.7.4) 的功能修复，保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。
