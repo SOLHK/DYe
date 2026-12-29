@@ -51,6 +51,9 @@ NSString *DKFeedDockTextLayoutMetricsSummary(void);
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related;
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
            dirtyLanes:(DKFeedDockLaneMask)dirtyLanes;
+// During a feed drag the native stack's layout callback will supply any missing row frames.
+- (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
+           dirtyLanes:(DKFeedDockLaneMask)dirtyLanes allowStackLayout:(BOOL)allowStackLayout;
 // Zero-TextKit conservative fallback using only this page's own lane/row frames during motion.
 - (void)measureConservativeInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related;
 - (void)applyWithLift:(CGFloat)lift;

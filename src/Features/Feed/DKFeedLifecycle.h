@@ -14,5 +14,6 @@ void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *page);
 void DKInsScheduleAvatarPrewarm(AWEFeedTableViewController *owner);
 void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *page, BOOL forceRemeasure);
 void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page);
+BOOL DKProgressDeferClippedAuthor(AWEPlayInteractionViewController *page);
 void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled);
 BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback);

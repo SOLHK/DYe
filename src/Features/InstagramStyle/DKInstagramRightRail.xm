@@ -446,7 +446,7 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
                 NSUInteger ins = (cIdx2 != NSNotFound) ? (cIdx2 + 1) : stack.arrangedSubviews.count;
                 [stack insertArrangedSubview:repostRow atIndex:MIN(ins, stack.arrangedSubviews.count)];
             }
-            repostRow.hidden = NO;
+            if (repostRow.hidden) repostRow.hidden = NO;
             [repostRow syncWithInteractionVC:vc animated:NO];
         } else if (repostRow) {
             [stack removeArrangedSubview:repostRow];
@@ -475,7 +475,7 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
                 NSUInteger ins = (aIdx2 != NSNotFound) ? (aIdx2 + 1) : stack.arrangedSubviews.count;
                 [stack insertArrangedSubview:moreRow atIndex:MIN(ins, stack.arrangedSubviews.count)];
             }
-            moreRow.hidden = NO;
+            if (moreRow.hidden) moreRow.hidden = NO;
         } else if (moreRow) {
             [stack removeArrangedSubview:moreRow];
             [moreRow removeFromSuperview];
@@ -547,18 +547,19 @@ void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering
             return;
         }
     }
-    // 已排好的可见右栏直接同步显隐。
-    if (entering && scrolling && !CGRectIsEmpty(right.bounds)
-        && objc_getAssociatedObject(right, &kDKInsRightMovedShareKey) != nil) {
-        DKInsSyncRightRailStack((AWEElementStackView *)right);
+    // 滑动中的新栈交给本帧原生 layoutSubviews 处理。避免从 willDisplay
+    // 强制再进一次 UIStackView 布局及其全部元素回调。
+    if (scrolling) {
+        if (entering && !CGRectIsEmpty(right.bounds)
+            && objc_getAssociatedObject(right, &kDKInsRightMovedShareKey) != nil) {
+            DKInsSyncRightRailStack((AWEElementStackView *)right);
+        } else {
+            [right setNeedsLayout];
+        }
         return;
     }
     [right setNeedsLayout];
-    // 复用时 setModel: 和 willDisplay 常在同一帧。移动中的旧页面只标脏，入屏前仍同步排好。
-    if (!entering) {
-        if (!right.window) return;
-        if (scrolling) return;
-    }
+    if (!entering && !right.window) return;
     [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
 }
 

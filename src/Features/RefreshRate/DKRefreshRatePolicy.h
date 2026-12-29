@@ -41,6 +41,7 @@ typedef enum {
     DKDisplayLinkClassDyeOwned = 1,
     DKDisplayLinkClassMediaExcluded = 2,
     DKDisplayLinkClassDiagnosticExcluded = 3,
+    DKDisplayLinkClassSchedulerExcluded = 4,
 } DKDisplayLinkClass;
 
 typedef enum {
@@ -198,11 +199,16 @@ static inline DKDisplayLinkClass DKRefreshRateClassifyDisplayLink(const char *ta
         }
     }
 
+    // 41.7 uses these links for a CPU-budgeted task queue and media time.
+    // Retain their own pacing. The scrolling views and the Dock stay high refresh.
+    if (strcmp(cls, "AWEUITaskDelaySpreadExecutor") == 0) return DKDisplayLinkClassSchedulerExcluded;
+    if (strcmp(cls, "DDanmakuTimeDriver") == 0) return DKDisplayLinkClassMediaExcluded;
+
     static const char *const kDiagTokens[] = {
         "FPSLabel", "FPSMonitor", "FPSMeter", "YYFPS",
         "FluencyMonitor", "FrameDrop", "LagMonitor", "WatchDog",
         "JankMonitor", "ThermalMonitor", "RefreshRateProbe",
-        "HMDMonitor", "HMDFPS", "AWEPerfFPS", "MatrixFPS",
+        "HMDMonitor", "HMDFPS", "AWEPerfFPS", "MatrixFPS", "DKDiagFrameTarget",
     };
     for (size_t i = 0; i < sizeof(kDiagTokens) / sizeof(kDiagTokens[0]); ++i) {
         if (DKRefreshASCIIContainsFold(cls, kDiagTokens[i])) {

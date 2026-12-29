@@ -2,10 +2,7 @@
 //  DKSideBarMallDarkTheme.xm
 //  Dye
 //
-//  修复开启暗色模式时（含「跟随系统」暗色叠加抖音浅色，以及抖音深色下原生强制亮色的商城页）：
-//   1. 个人主页右侧抽屉菜单与首页左侧抽屉菜单（AWELeftSideBarNavigationController / AWELeftSideBarViewController）仍为白底黑字；
-//   2. 顶栏「商城」频道与底栏商城（AWEECNewMallViewController / AWEECMallBaseViewController / IESECMallCoreViewController）
-//      顶部浅粉皮肤、搜索胶囊、快捷金刚区、SliceX 分类条与双列商品瀑布流卡片仍为亮白浅色且状态栏为黑字。
+//  侧栏、设置、个人子页与搜索卡片的深色适配。商城保留抖音原生浅色。
 //
 
 #import "DKSideBarMallDarkTheme.h"
@@ -22,7 +19,6 @@
 typedef NS_ENUM(NSInteger, DKDarkSurfaceScope) {
     DKDarkSurfaceScopeNone = 0,
     DKDarkSurfaceScopeSideBar = 1,
-    DKDarkSurfaceScopeMall = 2,
     DKDarkSurfaceScopeProfileSubpage = 3,
     DKDarkSurfaceScopeMessage = 4,
     DKDarkSurfaceScopeSettings = 5,
@@ -30,7 +26,6 @@ typedef NS_ENUM(NSInteger, DKDarkSurfaceScope) {
 };
 
 static NSHashTable<UIViewController *> *gDKDarkActiveSideBarVCs = nil;
-static NSHashTable<UIViewController *> *gDKDarkActiveMallVCs = nil;
 static NSHashTable<UIViewController *> *gDKDarkActiveProfileSubpageVCs = nil;
 static NSHashTable<UIViewController *> *gDKDarkActiveSettingsVCs = nil;
 static NSHashTable<UIView *> *gDKDarkTrackedViews = nil;
@@ -46,8 +41,6 @@ static Class gDKLynxTextViewCls = Nil;
 static char kDKDarkCoalescedPassKey;
 static char kDKDarkOrigViewBgKey;
 static char kDKDarkAppliedViewBgKey;
-static char kDKDarkOrigViewAlphaKey;
-static char kDKDarkAppliedViewAlphaKey;
 static char kDKDarkOrigOverrideStyleKey;
 
 static char kDKDarkOrigLayerBgKey;
@@ -55,9 +48,6 @@ static char kDKDarkAppliedLayerBgKey;
 static char kDKDarkOrigLayerBorderColKey;
 static char kDKDarkOrigLayerBorderWidthKey;
 static char kDKDarkAppliedLayerBorderKey;
-static char kDKDarkOrigLayerCornerRadiusKey;
-static char kDKDarkOrigLayerCornerCurveKey;
-static char kDKDarkAppliedCapsuleShapeKey;
 static char kDKDarkOrigLayerContentsKey;
 static char kDKDarkAppliedLayerContentsKey;
 static char kDKDarkOrigGradColorsKey;
@@ -80,7 +70,7 @@ static char kDKDarkAppliedBtnAttrTitleKey;
 static char kDKDarkOrigImageKey;
 static char kDKDarkAppliedImageKey;
 static char kDKDarkOrigTintKey;
-static char kDKDarkCachedDualToneImageKey;
+static char kDKDarkCachedOutlineImageKey;
 static char kDKDarkLynxSyncedKey;
 
 #pragma mark - Palette & Color Utilities
@@ -104,22 +94,17 @@ static UIColor *DKSideBarButtonDarkColor(void) {
     return [UIColor colorWithRed:0.165 green:0.180 blue:0.247 alpha:1.0]; // #2A2E3F
 }
 
-static UIColor *DKMallCanvasDarkColor(void) {
+static UIColor *DKMessageLynxCanvasDarkColor(void) {
     if (DKDarkUsesInsPalette()) return DKInsPageBackground(YES);
     return [UIColor colorWithRed:0.071 green:0.078 blue:0.118 alpha:1.0]; // #12141E
 }
 
-static UIColor *DKMallCardDarkColor(void) {
+static UIColor *DKMessageLynxCardDarkColor(void) {
     if (DKDarkUsesInsPalette()) return DKInsRGBColor(0x161B22);
     return [UIColor colorWithRed:0.110 green:0.122 blue:0.173 alpha:1.0]; // #1C1F2C
 }
 
-static UIColor *DKMallSearchCapsuleDarkColor(void) {
-    if (DKDarkUsesInsPalette()) return DKInsRGBColor(0x1D222A);
-    return [UIColor colorWithRed:0.133 green:0.145 blue:0.204 alpha:1.0]; // #222534
-}
-
-static UIColor *DKMallWarmPromoCardDarkColor(void) {
+static UIColor *DKMessageLynxWarmPromoCardDarkColor(void) {
     return [UIColor colorWithRed:0.157 green:0.118 blue:0.165 alpha:1.0]; // #281E2A
 }
 
@@ -230,6 +215,7 @@ static BOOL DKDarkIsMallController(UIViewController *vc) {
     if (mallBase && [vc isKindOfClass:mallBase]) return YES;
     NSString *cls = NSStringFromClass(vc.class);
     return [cls isEqualToString:@"IESECMallCoreViewController"]
+        || [cls isEqualToString:@"AWEECMallFullScreenViewController"]
         || [cls isEqualToString:@"AWEECNewMallViewController"]
         || [cls isEqualToString:@"AWEECNewBottomMallViewController"];
 }
@@ -353,10 +339,7 @@ static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ow
             if (ownerOut) *ownerOut = vc;
             return DKDarkSurfaceScopeSideBar;
         }
-        if (DKDarkIsMallController(vc)) {
-            if (ownerOut) *ownerOut = vc;
-            return DKDarkSurfaceScopeMall;
-        }
+        if (DKDarkIsMallController(vc)) return DKDarkSurfaceScopeNone;
         if (DKDarkIsProfileSubpageController(vc)) {
             if (ownerOut) *ownerOut = vc;
             return DKDarkSurfaceScopeProfileSubpage;
@@ -365,7 +348,7 @@ static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ow
             if (ownerOut) *ownerOut = vc;
             return DKDarkSurfaceScopeSettings;
         }
-        // 子组件控制器（例如侧栏通知模块、商城瀑布流、收藏子容器 AWEProfileBaseContainerViewController）继续向上查父控制器
+        // 子组件控制器（例如侧栏通知模块、收藏子容器 AWEProfileBaseContainerViewController）继续向上查父控制器
     }
     return DKDarkSurfaceScopeNone;
 }
@@ -410,18 +393,6 @@ static void DKDarkSetViewBg(UIView *view, UIColor *target) {
     objc_setAssociatedObject(view, &kDKDarkAppliedViewBgKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKDarkTrackView(view);
     view.backgroundColor = target;
-}
-
-static void DKDarkSetViewAlpha(UIView *view, CGFloat targetAlpha) {
-    if (!view) return;
-    NSNumber *applied = objc_getAssociatedObject(view, &kDKDarkAppliedViewAlphaKey);
-    if (applied && fabs(view.alpha - targetAlpha) < 0.005) return;
-    if (!objc_getAssociatedObject(view, &kDKDarkOrigViewAlphaKey)) {
-        objc_setAssociatedObject(view, &kDKDarkOrigViewAlphaKey, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    objc_setAssociatedObject(view, &kDKDarkAppliedViewAlphaKey, @(targetAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKDarkTrackView(view);
-    view.alpha = targetAlpha;
 }
 
 static void DKDarkSetLayerBg(CALayer *layer, UIColor *target) {
@@ -490,12 +461,6 @@ static void DKDarkRestoreAllTrackedArtifacts(void) {
             v.backgroundColor = (origBg == NSNull.null) ? nil : (UIColor *)origBg;
             objc_setAssociatedObject(v, &kDKDarkOrigViewBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(v, &kDKDarkAppliedViewBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        NSNumber *origAlpha = objc_getAssociatedObject(v, &kDKDarkOrigViewAlphaKey);
-        if (origAlpha) {
-            v.alpha = origAlpha.doubleValue;
-            objc_setAssociatedObject(v, &kDKDarkOrigViewAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(v, &kDKDarkAppliedViewAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         NSNumber *origStyle = objc_getAssociatedObject(v, &kDKDarkOrigOverrideStyleKey);
         if (origStyle) {
@@ -595,15 +560,6 @@ static void DKDarkRestoreAllTrackedArtifacts(void) {
             objc_setAssociatedObject(layer, &kDKDarkOrigLayerBorderWidthKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(layer, &kDKDarkAppliedLayerBorderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (objc_getAssociatedObject(layer, &kDKDarkAppliedCapsuleShapeKey)) {
-            NSNumber *origCR = objc_getAssociatedObject(layer, &kDKDarkOrigLayerCornerRadiusKey);
-            CALayerCornerCurve origCurve = objc_getAssociatedObject(layer, &kDKDarkOrigLayerCornerCurveKey);
-            if (origCR) layer.cornerRadius = origCR.doubleValue;
-            if (origCurve) layer.cornerCurve = origCurve;
-            objc_setAssociatedObject(layer, &kDKDarkOrigLayerCornerRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(layer, &kDKDarkOrigLayerCornerCurveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(layer, &kDKDarkAppliedCapsuleShapeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
         id origContents = objc_getAssociatedObject(layer, &kDKDarkOrigLayerContentsKey);
         if (origContents) {
             gDKDarkWritingLayerContents = YES;
@@ -684,7 +640,7 @@ static NSAttributedString *DKDarkRemapAttributedString(NSAttributedString *attr,
 
 static void DKDarkApplyToTextViewOrLabel(UIView *view) {
     UITraitCollection *traits = view.traitCollection;
-    // 1. YYLabel / SLIYYLabel（商城 SliceX 顶部分类栏「推荐 / 直播精选 / 新品...」采用 YYTextLayout 绘制）
+    // 1. YYLabel / SLIYYLabel 使用 YYTextLayout 绘制。
     SEL getLayoutSel = NSSelectorFromString(@"textLayout");
     SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
     if ([view respondsToSelector:getLayoutSel] && [view respondsToSelector:setLayoutSel]) {
@@ -866,12 +822,10 @@ static CGImageRef DKDarkCreateRemappedGlyphCGImage(CGImageRef src) CF_RETURNS_RE
     return outImg;
 }
 
-// 商城金刚区第一排双色线框图标（我的订单、充值中心、购物消息、券红包、评价中心）与搜索/购物车线框图标：
-// 严格校验「四角全透明 + 透明像素占比 >= 42% + 细黑描边占比 2.5%..34%」，仅将无彩色黑描边提亮为亮白，
-// 100% 保留图标内蓝/红点缀色块，且绝不误触第二排 3D 彩标或黑羽绒服/可乐等商品照片。
-static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualToneMediumIcon) {
+// 仅提亮透明底的小号单色线框图标。
+static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img) {
     if (!img) return nil;
-    UIImage *cached = objc_getAssociatedObject(img, &kDKDarkCachedDualToneImageKey);
+    UIImage *cached = objc_getAssociatedObject(img, &kDKDarkCachedOutlineImageKey);
     if (cached) return ((id)cached == NSNull.null) ? nil : cached;
 
     CGImageRef cg = img.CGImage;
@@ -879,7 +833,7 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
     size_t w = CGImageGetWidth(cg);
     size_t h = CGImageGetHeight(cg);
     if (w < 6 || h < 6 || w > 240 || h > 240) {
-        objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(img, &kDKDarkCachedOutlineImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return nil;
     }
 
@@ -912,7 +866,7 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
     size_t transparentCount = 0;
     size_t darkStrokeCount = 0;
     size_t coloredCount = 0;
-    CGFloat maxNeutralLum = allowDualToneMediumIcon ? 0.44 : 0.64;
+    CGFloat maxNeutralLum = 0.64;
     if (cornersTransparent) {
         for (size_t i = 0; i < total; i++) {
             uint8_t a = buf[i * 4 + 3];
@@ -936,14 +890,11 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
 
     CGFloat transRatio = (CGFloat)transparentCount / (CGFloat)total;
     CGFloat darkRatio = (CGFloat)darkStrokeCount / (CGFloat)total;
-    CGFloat minTrans = allowDualToneMediumIcon ? 0.42 : 0.25;
-    CGFloat maxDark = allowDualToneMediumIcon ? 0.34 : 0.62;
-    BOOL rejectForColor = (!allowDualToneMediumIcon && coloredCount > 4);
-    if (!cornersTransparent || rejectForColor || transRatio < minTrans || darkRatio < 0.015 || darkRatio > maxDark) {
+    if (!cornersTransparent || coloredCount > 4 || transRatio < 0.25 || darkRatio < 0.015 || darkRatio > 0.62) {
         CGContextRelease(ctx);
         CGColorSpaceRelease(cs);
         free(buf);
-        objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(img, &kDKDarkCachedOutlineImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return nil;
     }
 
@@ -973,38 +924,13 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
 
     UIImage *mapped = [UIImage imageWithCGImage:outCG scale:img.scale orientation:img.imageOrientation];
     CGImageRelease(outCG);
-    objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey,
+    objc_setAssociatedObject(img, &kDKDarkCachedOutlineImageKey,
                              mapped ?: (UIImage *)NSNull.null,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return mapped;
 }
 
-#pragma mark - Subtree Dark Pass (SideBar & Mall)
-
-static BOOL DKDarkIsInsideMallSearchCard(UIView *view) {
-    for (UIView *cur = view; cur && ![cur isKindOfClass:UIWindow.class]; cur = cur.superview) {
-        if ([NSStringFromClass(cur.class) containsString:@"IESECMallCoreSearchCardNode"]) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-static BOOL DKDarkIsInsideMallFoldHeaderQuickIcons(UIView *view) {
-    BOOL inFoldHeader = NO;
-    for (UIView *cur = view; cur && ![cur isKindOfClass:UIWindow.class]; cur = cur.superview) {
-        NSString *cls = NSStringFromClass(cur.class);
-        if ([cls containsString:@"IESECMitaFoldHeaderContainer"]) {
-            CGRect inHeader = [view convertRect:view.bounds toView:cur];
-            // 金刚区图标位于顶部折叠头部上方 245pt 内，下方「年终狂欢季」大促卡片商品缩略图位于 y >= 245pt，严格隔离不触碰商品图
-            if (CGRectGetMaxY(inHeader) <= 245.0) {
-                inFoldHeader = YES;
-            }
-            break;
-        }
-    }
-    return inFoldHeader;
-}
+#pragma mark - Subtree Dark Pass
 
 static BOOL DKDarkIsOpaqueLightNeutralGradientBitmap(CGImageRef cg) {
     if (!cg) return NO;
@@ -1073,7 +999,6 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
         NSArray *applied = objc_getAssociatedObject(grad, &kDKDarkAppliedGradColorsKey);
         if (colors.count > 0 && (!applied || ![colors isEqualToArray:applied])) {
             BOOL allLightOrSoftPastel = YES;
-            BOOL anyWarmPastel = NO;
             for (id cgObj in colors) {
                 if (!cgObj || CFGetTypeID((__bridge CFTypeRef)cgObj) != CGColorGetTypeID()) continue;
                 UIColor *c = [UIColor colorWithCGColor:(__bridge CGColorRef)cgObj];
@@ -1085,15 +1010,11 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
                     allLightOrSoftPastel = NO;
                     break;
                 }
-                if (ch >= 0.04) anyWarmPastel = YES;
             }
             if (allLightOrSoftPastel) {
                 UIColor *c0 = nil;
                 UIColor *c1 = nil;
-                if (scope == DKDarkSurfaceScopeMall) {
-                    c0 = anyWarmPastel ? DKMallWarmPromoCardDarkColor() : DKMallCardDarkColor();
-                    c1 = anyWarmPastel ? DKMallCardDarkColor() : DKMallCanvasDarkColor();
-                } else if (scope == DKDarkSurfaceScopeProfileSubpage) {
+                if (scope == DKDarkSurfaceScopeProfileSubpage) {
                     c0 = DKProfileSubpageCardDarkColor();
                     c1 = DKProfileSubpageCardDarkColor();
                 } else if (scope == DKDarkSurfaceScopeSettings) {
@@ -1124,10 +1045,8 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
                 CGFloat r = 0, g = 0, b = 0, a = 0;
                 if (DKDarkExtractRGBA(fc, traits, &r, &g, &b, &a) && a >= 0.65
                     && DKDarkLuminance(r, g, b) > 0.78 && DKDarkChroma(r, g, b) <= 0.18) {
-                    UIColor *target = (scope == DKDarkSurfaceScopeMall) ? DKMallCardDarkColor()
-                        : ((scope == DKDarkSurfaceScopeProfileSubpage) ? DKProfileSubpageCardDarkColor()
-                           : ((scope == DKDarkSurfaceScopeSettings) ? DKSettingsCardDarkColor()
-                                                                    : DKSideBarCardDarkColor()));
+                    UIColor *target = (scope == DKDarkSurfaceScopeProfileSubpage) ? DKProfileSubpageCardDarkColor()
+                        : ((scope == DKDarkSurfaceScopeSettings) ? DKSettingsCardDarkColor() : DKSideBarCardDarkColor());
                     if (!objc_getAssociatedObject(shape, &kDKDarkOrigShapeFillKey)) {
                         objc_setAssociatedObject(shape, &kDKDarkOrigShapeFillKey, fc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
@@ -1158,11 +1077,11 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
                 } else if (scope == DKDarkSurfaceScopeSearchLynx) {
                     BOOL isInnerPill = (layer.cornerRadius >= 4.0 && CGRectGetWidth(layer.bounds) < containerW - 24.0);
                     target = isInnerPill ? DKSearchLynxCardDarkColor() : DKSearchLynxCanvasDarkColor();
-                } else {
-                    target = (isLightSurface && ch >= 0.05) ? DKMallWarmPromoCardDarkColor()
-                           : (isFullCanvas ? DKMallCanvasDarkColor() : DKMallCardDarkColor());
+                } else if (scope == DKDarkSurfaceScopeMessage) {
+                    target = (isLightSurface && ch >= 0.05) ? DKMessageLynxWarmPromoCardDarkColor()
+                           : (isFullCanvas ? DKMessageLynxCanvasDarkColor() : DKMessageLynxCardDarkColor());
                 }
-                DKDarkSetLayerBg(layer, target);
+                if (target) DKDarkSetLayerBg(layer, target);
             }
         }
     }
@@ -1225,9 +1144,10 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
     if (!view || depth > 24 || DKDarkShouldSkipViewSubtree(view)) return;
     if (scope == DKDarkSurfaceScopeProfileSubpage &&
         [view isKindOfClass:NSClassFromString(@"AWEProfileBaseHeaderCell")]) return;
-    if (scope == DKDarkSurfaceScopeSearchLynx) {
-        UIResponder *nr = view.nextResponder;
-        if ([nr isKindOfClass:UIViewController.class]) {
+    UIResponder *nr = view.nextResponder;
+    if ([nr isKindOfClass:UIViewController.class]) {
+        if (DKDarkIsMallController((UIViewController *)nr)) return;
+        if (scope == DKDarkSurfaceScopeSearchLynx) {
             NSString *vcCls = NSStringFromClass(nr.class);
             if ([vcCls containsString:@"PlayerViewController"] || [vcCls containsString:@"PlayVideoViewController"]) {
                 return;
@@ -1239,7 +1159,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
     CGSize sz = view.bounds.size;
     UITraitCollection *traits = view.traitCollection;
 
-    // iOS 26/27 ScrollEdgeEffectView 顶部边缘雾化层：同步暗色 trait 防止侧栏/商城列表顶边泛白雾
+    // iOS 26/27 ScrollEdgeEffectView 顶部边缘雾化层：同步暗色 trait 防止列表顶边泛白雾
     if ([view isKindOfClass:UIScrollView.class] || [cls containsString:@"ScrollEdgeEffect"]) {
         if (view.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) {
             if (!objc_getAssociatedObject(view, &kDKDarkOrigOverrideStyleKey)) {
@@ -1264,44 +1184,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
         return;
     }
 
-    // 1. 商城页顶层亮粉皮肤背景（IESECMallBackgroundView / IESECMallGradientBackgroundView）
-    if (scope == DKDarkSurfaceScopeMall
-        && ([cls containsString:@"IESECMallBackgroundView"] || [cls containsString:@"IESECMallGradientBackgroundView"])) {
-        DKDarkSetViewBg(view, DKMallCanvasDarkColor());
-        for (UIView *sub in view.subviews) {
-            if ([sub isKindOfClass:UIImageView.class]) {
-                DKDarkSetViewAlpha(sub, 0.0);
-            }
-        }
-    }
-
-    // 2. 商城顶部搜索胶囊（IESECMallCoreSearchCardNode -> 373.67x40 UILynxView + 内部浅色皮肤背景图 IESECBDImageView）
-    if (scope == DKDarkSurfaceScopeMall && sz.width >= 200.0 && sz.height >= 28.0 && sz.height <= 54.0
-        && DKDarkIsInsideMallSearchCard(view)) {
-        if ([view isKindOfClass:UIImageView.class]) {
-            DKDarkSetViewAlpha(view, 0.0);
-            return;
-        }
-        if ([cls containsString:@"UILynxView"] && sz.width <= containerW - 44.0) {
-            DKDarkSetViewBg(view, DKMallSearchCapsuleDarkColor());
-            if (!objc_getAssociatedObject(view.layer, &kDKDarkAppliedCapsuleShapeKey)) {
-                objc_setAssociatedObject(view.layer, &kDKDarkOrigLayerCornerRadiusKey,
-                                         @(view.layer.cornerRadius),
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(view.layer, &kDKDarkOrigLayerCornerCurveKey,
-                                         view.layer.cornerCurve ?: kCACornerCurveCircular,
-                                         OBJC_ASSOCIATION_COPY_NONATOMIC);
-                objc_setAssociatedObject(view.layer, &kDKDarkAppliedCapsuleShapeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                DKDarkTrackLayer(view.layer);
-            }
-            view.layer.cornerRadius = sz.height * 0.5;
-            view.layer.cornerCurve = kCACornerCurveContinuous;
-            CGFloat scale = MAX(1.0, traits.displayScale);
-            DKDarkSetLayerBorder(view.layer, [UIColor colorWithWhite:1.0 alpha:0.14], 0.6 / scale);
-        }
-    }
-
-    // 3. 图片与图标处理（严格保护商品实拍图、活动横幅、小程序彩标与头像，仅反色单色黑标与金刚区线框黑边）
+    // 1. 图片与图标处理
     if ([view isKindOfClass:UIImageView.class]) {
         UIImageView *iv = (UIImageView *)view;
         UIImage *curImg = iv.image;
@@ -1310,11 +1193,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
             CGFloat maxDim = MAX(sz.width, sz.height);
             if (maxDim <= 1.0) maxDim = MAX(curImg.size.width, curImg.size.height);
             BOOL isSmallIcon = (maxDim > 0.0 && maxDim <= 34.0 && iv.layer.cornerRadius < 8.0);
-            BOOL isMallQuickOutlineIcon = (scope == DKDarkSurfaceScopeMall
-                                           && maxDim > 34.0 && maxDim <= 64.0
-                                           && fabs(sz.width - sz.height) <= 5.0
-                                           && DKDarkIsInsideMallFoldHeaderQuickIcons(iv));
-            if (isSmallIcon || isMallQuickOutlineIcon) {
+            if (isSmallIcon) {
                 if (curImg.renderingMode == UIImageRenderingModeAlwaysTemplate) {
                     UIColor *mappedTint = DKDarkRemapInkColor(iv.tintColor, traits);
                     if (mappedTint) {
@@ -1327,7 +1206,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
                         iv.tintColor = mappedTint;
                     }
                 } else {
-                    UIImage *mapped = DKDarkRemapOutlineIconIfEligible(curImg, scope == DKDarkSurfaceScopeMall);
+                    UIImage *mapped = DKDarkRemapOutlineIconIfEligible(curImg);
                     if (mapped) {
                         if (!objc_getAssociatedObject(iv, &kDKDarkOrigImageKey)) {
                             objc_setAssociatedObject(iv, &kDKDarkOrigImageKey, curImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1342,7 +1221,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
         return;
     }
 
-    // 4. 背景色与细分割线重映射
+    // 2. 背景色与细分割线重映射
     if (view.backgroundColor) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
         if (DKDarkExtractRGBA(view.backgroundColor, traits, &r, &g, &b, &a) && a > 0.01) {
@@ -1365,17 +1244,6 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
                             || [cls containsString:@"RecentVisitApp"]
                             || [cls containsString:@"CustomModule"];
                         DKDarkSetViewBg(view, isElevatedCard ? DKSideBarCardDarkColor() : DKSideBarCanvasDarkColor());
-                    }
-                } else if (scope == DKDarkSurfaceScopeMall) {
-                    if (isLightSurface && ch >= 0.05) {
-                        // 轻粉高亮度优惠券底块（如「870元 消费券」）压暗为暖暗紫底，消除刺眼亮块并突出红字金额
-                        DKDarkSetViewBg(view, DKMallWarmPromoCardDarkColor());
-                    } else {
-                        BOOL isFullBleedCanvas = (containerW > 200.0 && sz.width >= containerW - 6.0 && cr < 3.5)
-                            || [cls containsString:@"SliceXContainerView"]
-                            || [cls containsString:@"SliceXViewElementView"]
-                            || [view isKindOfClass:UIScrollView.class];
-                        DKDarkSetViewBg(view, isFullBleedCanvas ? DKMallCanvasDarkColor() : DKMallCardDarkColor());
                     }
                 } else if (scope == DKDarkSurfaceScopeProfileSubpage) {
                     BOOL isFullBleedCanvas = (containerW > 200.0 && sz.width >= containerW - 8.0 && cr < 3.5)
@@ -1426,7 +1294,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
         }
     }
 
-    // 5. 浅色描边（如胶囊边线、卡片浅灰描边）提亮为暗色微透白边
+    // 3. 浅色描边（如胶囊边线、卡片浅灰描边）提亮为暗色微透白边
     if (view.layer.borderWidth > 0.0 && view.layer.borderColor
         && !objc_getAssociatedObject(view.layer, &kDKDarkAppliedLayerBorderKey)) {
         UIColor *bCol = [UIColor colorWithCGColor:view.layer.borderColor];
@@ -1441,7 +1309,7 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
 
     DKDarkThemeLayerBackdrops(view, view.layer, scope, containerW, 0);
 
-    // 6. 按钮与文本控件
+    // 4. 按钮与文本控件
     if ([view isKindOfClass:UIButton.class]) {
         DKDarkApplyToButton((UIButton *)view, scope);
     } else if ([view isKindOfClass:UITextField.class]) {
@@ -1537,51 +1405,6 @@ static void DKDarkSyncSideBarVC(UIViewController *vc) {
 
     [vc setNeedsStatusBarAppearanceUpdate];
     [vc.navigationController setNeedsStatusBarAppearanceUpdate];
-}
-
-static void DKDarkSyncMallVC(UIViewController *vc) {
-    if (!vc || !vc.isViewLoaded) return;
-    if (!gDKDarkActiveMallVCs) gDKDarkActiveMallVCs = [NSHashTable weakObjectsHashTable];
-    [gDKDarkActiveMallVCs addObject:vc];
-
-    UIView *root = vc.view;
-    BOOL followSystem = !DKAppearanceFollowsDouyin();
-    DKInsSyncNativeSystemThemeWithOptions(root, followSystem, YES);
-
-    UIViewController *mallMain = DKDarkSafeObjGetter(vc, @"mallMainVC");
-    if ([mallMain isKindOfClass:UIViewController.class] && mallMain.isViewLoaded) {
-        [gDKDarkActiveMallVCs addObject:mallMain];
-        DKInsSyncNativeSystemThemeWithOptions(mallMain.view, followSystem, YES);
-    }
-
-    if (!DKDarkEffectiveForView(root)) {
-        if (gDKDarkTrackedViews.count > 0 || gDKDarkTrackedLayers.count > 0) {
-            DKDarkRestoreAllTrackedArtifacts();
-        }
-        [vc setNeedsStatusBarAppearanceUpdate];
-        [vc.parentViewController setNeedsStatusBarAppearanceUpdate];
-        [root.window.rootViewController setNeedsStatusBarAppearanceUpdate];
-        return;
-    }
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat pageW = CGRectGetWidth(root.bounds);
-    if (pageW < 200.0 && root.window) pageW = CGRectGetWidth(root.window.bounds);
-    if (pageW < 200.0) pageW = 390.0;
-
-    DKDarkSetViewBg(root, DKMallCanvasDarkColor());
-    DKDarkApplySubtree(root, DKDarkSurfaceScopeMall, pageW, 0);
-    if ([mallMain isKindOfClass:UIViewController.class] && mallMain.isViewLoaded
-        && ![mallMain.view isDescendantOfView:root]) {
-        DKDarkSetViewBg(mallMain.view, DKMallCanvasDarkColor());
-        DKDarkApplySubtree(mallMain.view, DKDarkSurfaceScopeMall, pageW, 0);
-    }
-    [CATransaction commit];
-
-    [vc setNeedsStatusBarAppearanceUpdate];
-    [vc.parentViewController setNeedsStatusBarAppearanceUpdate];
-    [root.window.rootViewController setNeedsStatusBarAppearanceUpdate];
 }
 
 static void DKDarkSyncProfileSubpageVC(UIViewController *vc) {
@@ -1707,8 +1530,6 @@ static void DKDarkScheduleCoalescedSync(UIViewController *vc, DKDarkSurfaceScope
         if (!strongVC.isViewLoaded || !strongVC.view.window) return;
         if (scope == DKDarkSurfaceScopeSideBar) {
             DKDarkSyncSideBarVC(strongVC);
-        } else if (scope == DKDarkSurfaceScopeMall) {
-            DKDarkSyncMallVC(strongVC);
         } else if (scope == DKDarkSurfaceScopeProfileSubpage) {
             DKDarkSyncProfileSubpageVC(strongVC);
         } else if (scope == DKDarkSurfaceScopeSettings) {
@@ -1741,11 +1562,6 @@ BOOL DKSideBarMallShouldForceLightStatusBarInWindow(UIWindow *window) {
     if (!win || !DKDarkEffectiveForView(win)) return NO;
     if (DKMessageSecondaryLightStatus(win)) return YES;
 
-    for (UIViewController *mallVC in gDKDarkActiveMallVCs.allObjects) {
-        if (mallVC.isViewLoaded && DKDarkViewIsVisiblyOnScreenInWindow(mallVC.view, win)) {
-            return YES;
-        }
-    }
     for (UIViewController *sideVC in gDKDarkActiveSideBarVCs.allObjects) {
         if (!sideVC.isViewLoaded) continue;
         UIView *drawer = DKDarkSafeObjGetter(sideVC, @"contentView");
@@ -1768,8 +1584,7 @@ static void DKDarkCollectActiveControllersFromVC(UIViewController *vc) {
         if (!gDKDarkActiveSideBarVCs) gDKDarkActiveSideBarVCs = [NSHashTable weakObjectsHashTable];
         [gDKDarkActiveSideBarVCs addObject:vc];
     } else if (DKDarkIsMallController(vc)) {
-        if (!gDKDarkActiveMallVCs) gDKDarkActiveMallVCs = [NSHashTable weakObjectsHashTable];
-        [gDKDarkActiveMallVCs addObject:vc];
+        return;
     } else if (DKDarkIsProfileSubpageController(vc)) {
         if (!gDKDarkActiveProfileSubpageVCs) gDKDarkActiveProfileSubpageVCs = [NSHashTable weakObjectsHashTable];
         [gDKDarkActiveProfileSubpageVCs addObject:vc];
@@ -1802,9 +1617,6 @@ void DKSideBarMallDarkThemeRefresh(void) {
     for (UIViewController *sideVC in gDKDarkActiveSideBarVCs.allObjects) {
         if (sideVC.isViewLoaded) DKDarkSyncSideBarVC(sideVC);
     }
-    for (UIViewController *mallVC in gDKDarkActiveMallVCs.allObjects) {
-        if (mallVC.isViewLoaded) DKDarkSyncMallVC(mallVC);
-    }
     for (UIViewController *profSubVC in gDKDarkActiveProfileSubpageVCs.allObjects) {
         if (profSubVC.isViewLoaded) DKDarkSyncProfileSubpageVC(profSubVC);
     }
@@ -1823,18 +1635,6 @@ void DKSideBarMallDarkThemeRefresh(void) {
 
 @interface DKSideBarThemeMethodTarget : UIViewController
 - (void)themeStyleDidChange:(long long)style;
-@end
-
-@interface DKMallCoreVCHookTarget : UIViewController
-@end
-
-@interface DKMallBgViewHookTarget : UIView
-@end
-
-@interface DKMallSearchCardHookTarget : UIView
-@end
-
-@interface DKMallSliceXViewHookTarget : UIView
 @end
 
 @interface DKDarkLiveLynxViewTarget : UIView
@@ -1925,135 +1725,8 @@ void DKSideBarMallDarkThemeRefresh(void) {
 %end
 %end
 
-%group DKMallDarkBaseVCHooks
-%hook AWEECMallBaseViewController
-- (UIStatusBarStyle)preferredStatusBarStyle {
-    UIViewController *vc = (UIViewController *)self;
-    if (DKDarkEffectiveForView(vc.viewIfLoaded)) return UIStatusBarStyleLightContent;
-    return %orig;
-}
-- (UIViewController *)childViewControllerForStatusBarStyle {
-    UIViewController *vc = (UIViewController *)self;
-    if (DKDarkEffectiveForView(vc.viewIfLoaded)) return nil;
-    return %orig;
-}
-- (void)viewDidLoad {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    UIViewController *vc = (UIViewController *)self;
-    DKDarkSyncMallVC(vc);
-    DKDarkScheduleCoalescedSync(vc, DKDarkSurfaceScopeMall);
-}
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIViewController *vc = (UIViewController *)self;
-    if (DKDarkEffectiveForView(vc.viewIfLoaded)) {
-        DKDarkScheduleCoalescedSync(vc, DKDarkSurfaceScopeMall);
-    }
-}
-%end
-
-%hook AWEECNewMallViewController
-- (void)buildUI {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-%end
-
-%hook AWEECNewBottomMallViewController
-- (void)buildUI {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-%end
-%end
-
-%group DKMallDarkCoreVCHooks
-%hook DKMallCoreVCHookTarget
-- (UIStatusBarStyle)preferredStatusBarStyle {
-    UIViewController *vc = (UIViewController *)self;
-    if (DKDarkEffectiveForView(vc.viewIfLoaded)) return UIStatusBarStyleLightContent;
-    return %orig;
-}
-- (void)viewDidLoad {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKDarkSyncMallVC((UIViewController *)self);
-}
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    UIViewController *vc = (UIViewController *)self;
-    DKDarkSyncMallVC(vc);
-    DKDarkScheduleCoalescedSync(vc, DKDarkSurfaceScopeMall);
-}
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIViewController *vc = (UIViewController *)self;
-    if (DKDarkEffectiveForView(vc.viewIfLoaded)) {
-        DKDarkScheduleCoalescedSync(vc, DKDarkSurfaceScopeMall);
-    }
-}
-%end
-%end
-
-%group DKMallBgViewDarkHooks
-%hook DKMallBgViewHookTarget
-- (void)layoutSubviews {
-    %orig;
-    UIView *v = (UIView *)self;
-    if (!v.window || !DKDarkEffectiveForView(v)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    DKDarkApplySubtree(v, DKDarkSurfaceScopeMall, CGRectGetWidth(v.bounds), 1);
-    [CATransaction commit];
-}
-%end
-%end
-
-%group DKMallSearchCardDarkHooks
-%hook DKMallSearchCardHookTarget
-- (void)layoutSubviews {
-    %orig;
-    UIView *v = (UIView *)self;
-    if (!v.window || !DKDarkEffectiveForView(v)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = CGRectGetWidth(v.bounds);
-    if (w < 200.0 && v.window) w = CGRectGetWidth(v.window.bounds);
-    DKDarkApplySubtree(v, DKDarkSurfaceScopeMall, w, 1);
-    [CATransaction commit];
-}
-%end
-%end
-
-%group DKMallSliceXDarkHooks
-%hook DKMallSliceXViewHookTarget
-- (void)layoutSubviews {
-    %orig;
-    UIView *v = (UIView *)self;
-    if (!v.window || !DKDarkEffectiveForView(v)) return;
-    if (DKDarkScopeForView(v, NULL) != DKDarkSurfaceScopeMall) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = CGRectGetWidth(v.window.bounds);
-    DKDarkApplySubtree(v, DKDarkSurfaceScopeMall, w > 200.0 ? w : 390.0, 1);
-    [CATransaction commit];
-}
-%end
-%end
-
 // 每个复用视图只走一次响应链。搜索列表只在挂载时处理新增内容，
-// 其他三个页面继续在布局后跟进原生样式。普通视频流不查主题、不扫描子树。
+// 其他页面继续在布局后跟进原生样式。普通视频流不查主题、不扫描子树。
 static void DKDarkApplyReusableView(UIView *view, BOOL mounted) {
     if (!view.window) return;
     UIViewController *owner = nil;
@@ -2421,25 +2094,6 @@ static void DKDarkApplySettingsCell(UIView *cell) {
     Class sideBarNavCls = NSClassFromString(@"AWELeftSideBarNavigationController");
     if (sideBarNavCls) {
         %init(DKSideBarDarkNavHooks, DKSideBarNavHookTarget = sideBarNavCls);
-    }
-    if (NSClassFromString(@"AWEECMallBaseViewController")) {
-        %init(DKMallDarkBaseVCHooks);
-    }
-    Class mallCoreCls = NSClassFromString(@"IESECMallCoreViewController");
-    if (mallCoreCls) {
-        %init(DKMallDarkCoreVCHooks, DKMallCoreVCHookTarget = mallCoreCls);
-    }
-    Class mallBgCls = NSClassFromString(@"IESECMallBackgroundView") ?: NSClassFromString(@"IESECMallGradientBackgroundView");
-    if (mallBgCls) {
-        %init(DKMallBgViewDarkHooks, DKMallBgViewHookTarget = mallBgCls);
-    }
-    Class mallSearchCardCls = NSClassFromString(@"IESECMallCoreSearchCardNode");
-    if (mallSearchCardCls) {
-        %init(DKMallSearchCardDarkHooks, DKMallSearchCardHookTarget = mallSearchCardCls);
-    }
-    Class sliceXCls = NSClassFromString(@"IESECSliceXContainerView");
-    if (sliceXCls) {
-        %init(DKMallSliceXDarkHooks, DKMallSliceXViewHookTarget = sliceXCls);
     }
     %init(DKDarkSharedCellAndStatusBarHooks);
 

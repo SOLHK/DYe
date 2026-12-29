@@ -1705,7 +1705,7 @@ NSString *DKRefreshRateDiagnostics(void) {
     int targetFPS = DKRefreshRateTargetFPS(hwMax);
     NSProcessInfo *proc = NSProcessInfo.processInfo;
 
-    NSUInteger uiCount = 0, uiOverridden = 0, dyeCount = 0, mediaCount = 0, diagCount = 0;
+    NSUInteger uiCount = 0, uiOverridden = 0, dyeCount = 0, mediaCount = 0, diagCount = 0, schedulerCount = 0;
     NSMutableSet<NSString *> *uiClasses = [NSMutableSet set];
     NSMutableSet<NSString *> *excludedClasses = [NSMutableSet set];
 
@@ -1725,6 +1725,10 @@ NSString *DKRefreshRateDiagnostics(void) {
                 break;
             case DKDisplayLinkClassMediaExcluded:
                 mediaCount++;
+                if (excludedClasses.count < 8 && st.targetClassName.length) [excludedClasses addObject:st.targetClassName];
+                break;
+            case DKDisplayLinkClassSchedulerExcluded:
+                schedulerCount++;
                 if (excludedClasses.count < 8 && st.targetClassName.length) [excludedClasses addObject:st.targetClassName];
                 break;
             case DKDisplayLinkClassDiagnosticExcluded:
@@ -1773,9 +1777,9 @@ NSString *DKRefreshRateDiagnostics(void) {
      proc.isLowPowerModeEnabled ? @"开启(系统可能限60Hz)" : @"关闭",
      DKRefreshThermalName(proc.thermalState)];
 
-    [out appendFormat:@"[3. 链路覆盖] 追踪DisplayLink: UI可协调=%lu(已接管=%lu) DYe自有=%lu 音视频/渲染排除=%lu 诊断排除=%lu · 累计创建=%llu 还原=%llu\n",
+    [out appendFormat:@"[3. 链路覆盖] 追踪DisplayLink: UI可协调=%lu(已接管=%lu) DYe自有=%lu 音视频/渲染排除=%lu 诊断排除=%lu 任务调度排除=%lu · 累计创建=%llu 还原=%llu\n",
      (unsigned long)uiCount, (unsigned long)uiOverridden, (unsigned long)dyeCount,
-     (unsigned long)mediaCount, (unsigned long)diagCount,
+     (unsigned long)mediaCount, (unsigned long)diagCount, (unsigned long)schedulerCount,
      (unsigned long long)atomic_load_explicit(&gDisplayLinkCreatedCount, memory_order_relaxed),
      (unsigned long long)atomic_load_explicit(&gDisplayLinkRestoredCount, memory_order_relaxed)];
 
@@ -1792,7 +1796,7 @@ NSString *DKRefreshRateDiagnostics(void) {
         [out appendFormat:@"  已识别UI目标样本: %@\n", [[uiClasses allObjects] componentsJoinedByString:@", "]];
     }
     if (excludedClasses.count) {
-        [out appendFormat:@"  已排除媒体/监控样本: %@\n", [[excludedClasses allObjects] componentsJoinedByString:@", "]];
+        [out appendFormat:@"  已排除媒体/监控/调度样本: %@\n", [[excludedClasses allObjects] componentsJoinedByString:@", "]];
     }
 
     [out appendFormat:@"[4. 回调实测] appRequestLink(应用级DisplayLink+HFRReason,非全UI渲染证明): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
