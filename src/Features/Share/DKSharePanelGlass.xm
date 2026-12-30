@@ -79,6 +79,7 @@ static char kCardHiddenKey;
 static char kCommentMaskColorKey;
 static char kCommentMaskOpaqueKey;
 static char kCardGlassKey;
+static char kCardInkLabelKey;
 static char kCardDividerKey;
 static char kCardDividerHiddenKey;
 static char kDKShareShellFloatingManagedKey;
@@ -219,11 +220,14 @@ static void DKShareRunAnimation(UIViewController *controller, BOOL animated, voi
                      completion:nil];
 }
 
+static void DKShareSyncCardInk(UIView *cell, UIVisualEffectView *glass);
+
 static void DKShareInstallEffect(UIVisualEffectView *glass, BOOL clear, UIUserInterfaceStyle style)
     API_AVAILABLE(ios(26.0)) {
     glass.effect = DKShareMakeEffect(glass, clear, style);
     objc_setAssociatedObject(glass, &kGlassClearKey, @(clear), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(glass, &kGlassStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKShareSyncCardInk(glass.superview, glass);
 }
 
 static BOOL DKShareGlassNeedsUpdate(UIVisualEffectView *glass, BOOL clear, UIUserInterfaceStyle style)
@@ -1460,7 +1464,95 @@ static void DKShareRestoreCardDivider(UICollectionViewCell *cell) {
     objc_setAssociatedObject(cell, &kCardDividerHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// UILabel 的 textColor 会覆盖富文本的分段颜色。只改暗色文字，保留彩色操作和其余属性。
+static NSAttributedString *DKShareRemapCardTitle(NSAttributedString *text, UIColor *fallback,
+                                                 UITraitCollection *traits) {
+    NSString *ctKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    NSString *contextKey = (__bridge NSString *)kCTForegroundColorFromContextAttributeName;
+    NSMutableAttributedString *result = [text mutableCopy];
+    __block BOOL changed = NO;
+    [text enumerateAttributesInRange:NSMakeRange(0, text.length) options:0
+                          usingBlock:^(NSDictionary *attrs, NSRange range, __unused BOOL *stop) {
+        if ([attrs[contextKey] boolValue]) return;
+        id ns = attrs[NSForegroundColorAttributeName], ct = attrs[ctKey];
+        UIColor *color = [ns isKindOfClass:UIColor.class] ? ns : nil;
+        UIColor *ctColor = nil;
+        if ([ct isKindOfClass:UIColor.class]) ctColor = ct;
+        else if (ct && CFGetTypeID((__bridge CFTypeRef)ct) == CGColorGetTypeID())
+            ctColor = [UIColor colorWithCGColor:(__bridge CGColorRef)ct];
+        UIColor *mapped = DKShareRemapDarkInk(ns || ct ? color : fallback, traits);
+        UIColor *mappedCT = DKShareRemapDarkInk(ctColor, traits);
+        if ((ns && !mapped) || (ct && !mappedCT)) return;
+        if (mapped || mappedCT) changed = YES;
+        // 首段变色可能改变默认色，未指定颜色的片段保留原本继承的颜色。
+        UIColor *ink = mapped ?: mappedCT ?: fallback;
+        if (ink) [result addAttribute:NSForegroundColorAttributeName value:ink range:range];
+        if (mappedCT) [result addAttribute:ctKey value:(__bridge id)mappedCT.CGColor range:range];
+    }];
+    return changed ? result : nil;
+}
+
+static void DKShareSetCardLabelInk(UILabel *label, BOOL dark) {
+    if (!label) return;
+    static char stateKey;
+    NSDictionary *state = objc_getAssociatedObject(label, &stateKey);
+    UIColor *color = label.textColor;
+    NSAttributedString *text = label.attributedText;
+    if (state) {
+        // 颜色与富文本会联动。只有两项都仍是我们写入的值时才可恢复。
+        NSAttributedString *applied = state[@"appliedText"];
+        BOOL owned = [color isEqual:state[@"appliedColor"]]
+            && (text == applied || (text && applied && [text isEqualToAttributedString:applied]));
+        if (owned && dark) return;
+        objc_setAssociatedObject(label, &stateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (owned) {
+            if (![color isEqual:state[@"color"]]) label.textColor = state[@"color"];
+            if (state[@"text"]) label.attributedText = state[@"text"];
+            return;
+        }
+    }
+    if (!dark || !color || !label.text.length) return;
+    NSAttributedString *original = [text copy];
+    if (text.length) {
+        NSAttributedString *mapped = DKShareRemapCardTitle(text, color, label.traitCollection);
+        if (!mapped) return;
+        label.attributedText = mapped;
+    } else {
+        UIColor *mapped = DKShareRemapDarkInk(color, label.traitCollection);
+        if (!mapped) return;
+        label.textColor = mapped;
+    }
+    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+    saved[@"color"] = color;
+    saved[@"text"] = original;
+    saved[@"appliedColor"] = label.textColor;
+    saved[@"appliedText"] = [label.attributedText copy];
+    objc_setAssociatedObject(label, &stateKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void DKShareSyncCardInk(UIView *cell, UIVisualEffectView *glass) {
+    if (!cell || (glass && objc_getAssociatedObject(cell, &kCardGlassKey) != glass)) return;
+    UILabel *previous = objc_getAssociatedObject(cell, &kCardInkLabelKey);
+    NSNumber *style = glass ? objc_getAssociatedObject(glass, &kGlassStyleKey) : nil;
+    UILabel *label = nil;
+    // 和评论网格取同一个标题，只在这一行确实装上深色玻璃后接管。
+    if (glass.effect && style.integerValue == UIUserInterfaceStyleDark) {
+        Class base = NSClassFromString(@"CommentLongPressPanelNormalBaseCell");
+        Ivar ivar = base ? class_getInstanceVariable(base, "$__lazy_storage_$_contentLabel") : NULL;
+        if (ivar && [cell isKindOfClass:base]) {
+            id value = (__bridge id)(*(void **)((uint8_t *)(__bridge void *)cell + ivar_getOffset(ivar)));
+            if ([value isKindOfClass:UILabel.class] && [value isDescendantOfView:cell]) label = value;
+        }
+    }
+    if (previous != label) {
+        DKShareSetCardLabelInk(previous, NO);
+        objc_setAssociatedObject(cell, &kCardInkLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    DKShareSetCardLabelInk(label, YES);
+}
+
 static void DKShareRestoreCardCell(UICollectionViewCell *cell) {
+    DKShareSyncCardInk(cell, nil);
     CALayer *layer = objc_getAssociatedObject(cell, &kCardLayerKey);
     NSNumber *hidden = objc_getAssociatedObject(cell, &kCardHiddenKey);
     if (layer && hidden) layer.hidden = hidden.boolValue;
@@ -1478,8 +1570,7 @@ static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *c
     CALayer *layer = objc_getAssociatedObject(cell, &kCardLayerKey);
     // 抖音换掉绘制层时旧层会脱离层级，记着的那个再清也没用，重新找一次。
     if (layer && !layer.superlayer) {
-        objc_setAssociatedObject(cell, &kCardLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cell, &kCardHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKShareRestoreCardCell(cell);
         layer = nil;
     }
     BOOL taken = layer != nil;
@@ -1511,6 +1602,7 @@ static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *c
     if (fresh) glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
     DKSharePlaceGlass(glass, rect, cell, nil);
     DKShareMaterialize(glass, controller);
+    if (!fresh) DKShareSyncCardInk(cell, glass);
 }
 
 static void DKShareCollectCardCells(UIView *view, NSMutableArray<UICollectionViewCell *> *output,
