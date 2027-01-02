@@ -409,8 +409,13 @@ static UIColor *DKFromCG(CGColorRef color) {
             if (layer.contentsHeadroom != _factor) layer.contentsHeadroom = _factor;
             // UIKit may select RGBA8 while invalidating the label. The format
             // request must follow all invalidation, including setNeedsDisplay.
-            if (![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float])
+            if (![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
                 layer.contentsFormat = kCAContentsFormatRGBA16Float;
+                if (![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
+                    DKHDRRecordUnsupportedControl(NSStringFromClass(_view.class),
+                        [NSString stringWithFormat:@"请求 RGBA16Float，系统读回 %@", layer.contentsFormat]);
+                }
+            }
         }
     }
 }

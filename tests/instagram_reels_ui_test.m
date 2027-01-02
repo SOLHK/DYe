@@ -55,6 +55,7 @@ void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
 }
 
 static NSMutableArray<NSString *> *bindingFailures;
+static NSString *drawingReport;
 static void expect(BOOL condition, NSString *message) {
     gChecks++;
     if (!condition && bindingFailures) {
@@ -110,11 +111,36 @@ static void verifyHDRBindings(UIView *stage) {
     title.textColor = DKInsDockRedColor();
     [page.view addSubview:title];
 
+    // contentsFormat is a device-dependent hint. Establish what an unbound
+    // standard UILabel accepts in this window, without invoking any DYe code.
+    UILabel *control = [[UILabel alloc] initWithFrame:count.frame];
+    control.text = count.text;
+    [page.view addSubview:control];
+    control.textColor = [UIColor colorWithRed:1 green:1 blue:1 alpha:1 linearExposure:2.4];
+    control.layer.preferredDynamicRange = CADynamicRangeHigh;
+    control.layer.contentsHeadroom = 2.4;
+    [control setNeedsDisplay];
+    control.layer.contentsFormat = kCAContentsFormatRGBA16Float;
+    NSString *platformFormat = [control.layer.contentsFormat copy];
+    [control removeFromSuperview];
+
     unsigned rail = (1u << DKHDRActions) | (1u << DKHDRCounts);
     DKHDRUpdateColors(page, rail | (1u << DKHDRDockIcons), 2.4);
     expect(outline && CGColorGetContentHeadroom(outline.strokeColor) > 2.3 &&
            [outline.preferredDynamicRange isEqual:CADynamicRangeHigh], @"HDR heart has explicit headroom");
-    expect(count.textColor.linearExposure > 2.3 && [count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]
+    BOOL supportsFloat = [platformFormat isEqual:kCAContentsFormatRGBA16Float];
+    drawingReport = [NSString stringWithFormat:@"UILabel RGBA16Float request: native=%@ DYe=%@ exposure=%.3f headroom=%.3f %@",
+        platformFormat, count.layer.contentsFormat, count.textColor.linearExposure, count.layer.contentsHeadroom,
+        supportsFloat ? @"float verified" : @"float unavailable on this runtime"];
+    if (supportsFloat) {
+        expect([count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float], @"Right rail must keep the supported half-float format");
+    } else {
+        NSString *reason = DKHDRColorDiagnosticsDict()[@"unsupportedControls"][NSStringFromClass(count.class)];
+        expect([platformFormat isEqual:kCAContentsFormatRGBA8Uint] && [count.layer.contentsFormat isEqual:platformFormat]
+               && [reason containsString:@"RGBA16Float"] && [reason containsString:platformFormat],
+               [@"Unsupported format must match the independent UILabel and be reported: " stringByAppendingString:drawingReport]);
+    }
+    expect(count.textColor.linearExposure > 2.3 && [count.layer.preferredDynamicRange isEqual:CADynamicRangeHigh]
            && count.layer.contentsHeadroom > 2.3,
            [NSString stringWithFormat:@"Right rail numbers retain their HDR drawing format (exposure %.3f, format %@, range %@, headroom %.3f)",
                 count.textColor.linearExposure, count.layer.contentsFormat, count.layer.preferredDynamicRange, count.layer.contentsHeadroom]);
@@ -1196,10 +1222,10 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     NSURL *resultURL = [docsDir URLByAppendingPathComponent:@"ins-reels-result.txt"];
     @try {
         runInstagramReelsTests(self.window, docsDir);
-        NSString *ok = [NSString stringWithFormat:@"PASS instagram_reels_ui_test (%lu checks)\n", (unsigned long)gChecks];
+        NSString *ok = [NSString stringWithFormat:@"PASS instagram_reels_ui_test (%lu checks)\n%@\n", (unsigned long)gChecks, drawingReport];
         [ok writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
     } @catch (NSException *ex) {
-        NSString *fail = [NSString stringWithFormat:@"FAIL %@: %@\n", ex.name, ex.reason];
+        NSString *fail = [NSString stringWithFormat:@"FAIL %@: %@\n%@\n", ex.name, ex.reason, drawingReport];
         [fail writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
     return YES;
