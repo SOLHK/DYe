@@ -4,6 +4,15 @@
 #import "DKSettings.h"
 #import "DKGlassGuard.h"
 #import "DKUtils.h"
+#import "DKContentFilter.h"
+#import <objc/message.h>
+
+// Aweme 41.7: TTVideoEngineOwnPlayer.prepareToPlaySetPlayer passes
+// enablePlaySpeedExtend to the running TTAVPlayer as integer option 347.
+// The property setter on its own only changes the next preparation.
+static void DKPBSetExtendedRange(id player, BOOL enabled) {
+    ((void (*)(id, SEL, int, int))objc_msgSend)(player, @selector(setIntValue:forKey:), enabled, 347);
+}
 
 static void DKPBPresent(UIViewController *vc, UIAlertController *menu) {
     menu.popoverPresentationController.sourceView = vc.view;
@@ -63,9 +72,29 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
 }
 
 - (void)dealloc {
+    DKPBSetExtendedRange(_extendedPlayer, NO);
     [_timer invalidate];
     [_marks removeFromSuperview];
     [_cancel removeFromSuperview];
+}
+
+- (BOOL)prepareSpeedRange:(double)input {
+    id player = input > 3 ? DKFilterObject(_engineTarget, @selector(player)) : nil;
+    id previous = _extendedPlayer;
+    if (previous && previous != player) {
+        DKPBSetExtendedRange(previous, NO);
+        _extendedPlayer = nil;
+    }
+    if (!player || !DKFilterIsClass(player, @"TTVideoEngineOwnPlayer")) return NO;
+    Class cls = object_getClass(player);
+    if (!DKFilterMethod(cls, @selector(enablePlaySpeedExtend), "B", @[]) ||
+        !DKFilterMethod(cls, @selector(setIntValue:forKey:), "v", @[@"i", @"i"])) return NO;
+    if (!DKFilterBool(player, @selector(enablePlaySpeedExtend))) {
+        DKPBSetExtendedRange(player, YES);
+        if (!DKFilterBool(player, @selector(enablePlaySpeedExtend))) return NO;
+        _extendedPlayer = player; // Never turn off an option already enabled by the host.
+    }
+    return YES;
 }
 
 - (void)report:(NSString *)event {
@@ -75,6 +104,8 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
     fields[@"accepted_readback"] = DKPBNumber(_accepted);
     fields[@"reported"] = DKPBNumber(_reported);
     fields[@"measured"] = DKPBNumber(_measured);
+    if (_engineTarget) fields[@"engine"] = NSStringFromClass(object_getClass(_engineTarget));
+    if (_extendedPlayer) fields[@"speed_range_extended"] = @YES;
     if (_engineTried) fields[@"engine_input"] = DKPBNumber(_engineInput);
     if ([event hasPrefix:@"segment_"] && isfinite(segment.a) && isfinite(segment.b)) {
         fields[@"a"] = @(segment.a);

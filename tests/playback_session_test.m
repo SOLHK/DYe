@@ -36,16 +36,33 @@ static void check(BOOL ok, NSString *name) {
     lastWall = now;
     return position;
 }
-- (float)playbackRate { return rate; }
+- (float)playbackRate { return configured; }
 - (void)play { starts++; playing = YES; }
 @end
-// The configured rate and real media slope differ on the affected 41.7 path.
+// The same rate can be accepted at the outer layer but rejected by the live
+// TT kernel. Updating the preparation flag alone must not pass this fixture.
+@interface TTVideoEngineOwnPlayer : NSObject
+@property BOOL enablePlaySpeedExtend, runningExtended;
+- (void)setPlayerPlaybackSpeed:(double)value;
+@end
+@implementation TTVideoEngineOwnPlayer
+- (void)setIntValue:(int)value forKey:(int)key {
+    check(key == 347, @"only the TT speed range is changed");
+    if (key == 347) _runningExtended = _enablePlaySpeedExtend = value != 0;
+}
+- (void)setPlayerPlaybackSpeed:(double)value {
+    if (value > 3 && !_runningExtended) return;
+    rate = capped ? fmin(value, 2) : (slowed ? value * .85 : value);
+}
+@end
+static TTVideoEngineOwnPlayer *kernel;
 @interface TestVideoEngine : NSObject
+@property(nonatomic, strong) TTVideoEngineOwnPlayer *player;
 @end
 @implementation TestVideoEngine
 - (void)setPlaybackSpeed:(double)value {
     configured = value;
-    rate = capped ? fmin(value, 2) : (slowed ? value * .85 : value);
+    [_player setPlayerPlaybackSpeed:value];
 }
 - (double)playbackSpeed { return configured; }
 @end
@@ -53,9 +70,16 @@ static void check(BOOL ok, NSString *name) {
 @property(nonatomic, strong) TestVideoEngine *player;
 @end
 @implementation TestPlayerBackend
+- (double)playbackRate { return configured; }
+- (double)realPlaybackRate { return rate; }
+@end
+@interface ALMVideoPlayerWrapper : NSObject
+@property(nonatomic, strong) TestPlayerBackend *player;
+@end
+@implementation ALMVideoPlayerWrapper
 @end
 @interface BDSimProxyPlayer : NSObject
-@property(nonatomic, strong) TestPlayerBackend *player;
+@property(nonatomic, strong) ALMVideoPlayerWrapper *player;
 @end
 @implementation BDSimProxyPlayer
 - (double)playbackRate { return configured; }
@@ -100,7 +124,7 @@ static BDSimMediaPlayer *decoder;
 - (void)updatePlaybackRate:(double)value {
     [decoder currentPlaybackTime];
     configured = value;
-    rate = capped ? fmin(value, 2) : (slowed && value == 3 ? value * .85 : value);
+    [kernel setPlayerPlaybackSpeed:value];
     [self player:decoder didChangePlaybackRate:rate];
 }
 - (double)getPlayerVideoDuration { return 120; }
@@ -215,21 +239,27 @@ static void run(void) {
               && [hint.bottomTextView.text isEqual:@"下滑松手锁定 3 倍速"], @"3x survives overwrite and corrects measured 2.55x on the active engine");
         slowed = NO;
         [press handleLongPressFastSpeedEnd:CGPointZero];
-        check(fabs(rate - 1.35) < 0.001, @"release restores actual pre-press rate");
+        check(fabs(rate - 1.35) < 0.001 && !kernel.runningExtended, @"release restores actual pre-press rate and range");
         [prefs setInteger:1000 forKey:DKPBPressRateKey];
         [prefs setInteger:1 forKey:DKPBPressModeKey];
+        slowed = YES;
         [press handleLongPressFastSpeedStart:nil];
+        check(kernel.runningExtended && configured == 10 && rate == 8.5, @"extension active on first write through the ALM wrapper");
         press.lockSpeedContainer.isLockSpeed = YES;
         [press handleLongPressFastSpeedEnd:CGPointZero];
         waitFor(2.5, ^{
-            check(s.locked && s.confirmed == 10 && DKRateMatches(s.measured,10), @"10x lock follows synthetic media clock");
+            check(s.locked && configured == 10 && s.confirmed == 10 && DKRateMatches(s.measured,10),
+                  @"10x lock corrects 8.5x without rewriting the selected rate");
+            slowed = NO;
             press.lockSpeedContainer.isLockSpeed = NO;
-            check(!s.locked && fabs(rate - 1.35) < 0.001, @"unlock restores actual rate");
+            check(!s.locked && fabs(rate - 1.35) < 0.001 && !kernel.runningExtended, @"unlock restores actual rate and range");
             capped = YES;
+            kernel.enablePlaySpeedExtend = kernel.runningExtended = YES;
             [press handleLongPressFastSpeedStart:nil];
                 waitFor(2.5, ^{
                 check(s.failure.length && DKRateMatches(s.measured, 2) && s.confirmed != 10, @"2x decoder clamp is reported");
                 [press handleLongPressFastSpeedEnd:CGPointZero];
+                check(kernel.runningExtended, @"host-owned speed range remains enabled");
                 capped = NO;
                 if (s) {
                     s->segment = (DKSegmentClock){.a = 10, .b = 20};
@@ -291,8 +321,11 @@ static void run(void) {
     work.itemID = @"42";
     decoder = [BDSimMediaPlayer new];
     decoder.playerController = [BDSimProxyPlayer new];
-    decoder.playerController.player = [TestPlayerBackend new];
-    decoder.playerController.player.player = [TestVideoEngine new];
+    decoder.playerController.player = [ALMVideoPlayerWrapper new];
+    decoder.playerController.player.player = [TestPlayerBackend new];
+    decoder.playerController.player.player.player = [TestVideoEngine new];
+    kernel = [TTVideoEngineOwnPlayer new];
+    decoder.playerController.player.player.player.player = kernel;
     leaf = [AWEPlayVideoViewController new];
     page = [AWEPlayInteractionViewController new];
     page.isDisplaying = YES;

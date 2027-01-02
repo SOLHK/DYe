@@ -58,7 +58,7 @@ static NSArray<DKSettingsValue *> *DKPoseValues(void) {
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) UIInterfaceOrientation orientation;
 @property(nonatomic) CMAcceleration neutral;
-@property(nonatomic) DKPose position, target;
+@property(nonatomic) DKPose position, lead, target;
 @property(nonatomic) double offset, angle, gain, response, previous;
 @property(nonatomic, copy) NSString *status;
 - (void)reconcile;
@@ -79,7 +79,7 @@ static DKGlassMotion *gMotion;
     for (UIView *view in _targets) DKAdjustSetPose(view, CGAffineTransformIdentity);
     [_targets removeAllObjects];
     _dock = _camera = nil;
-    _position = _target = (DKPose){0, 0};
+    _position = _lead = _target = (DKPose){0, 0};
     _previous = 0;
     _calibrated = _frozen = NO;
     _status = reason;
@@ -154,7 +154,7 @@ static CGAffineTransform DKPoseTransform(DKPose pose, double offset, double angl
 - (void)tick:(CADisplayLink *)link {
     double dt = _previous > 0 ? link.timestamp - _previous : link.targetTimestamp - link.timestamp;
     _previous = link.timestamp;
-    _position = DKPoseStep(_position, _target, dt, _response);
+    _position = DKPoseStep(_position, &_lead, _target, dt, _response);
     CGAffineTransform t = DKPoseTransform(_position, _offset, _angle);
     CGAffineTransform dockPose = DKPoseTransform(DKPoseDock(_position), _offset, _angle);
     UIView *dock = _dock, *camera = _camera;
@@ -162,8 +162,8 @@ static CGAffineTransform DKPoseTransform(DKPose pose, double offset, double angl
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *v in _targets) {
-        if (v.window == window && !v.hidden && v.alpha > 0.01)
-            DKAdjustSetPose(v, v == dock || v == camera ? dockPose : t);
+        if (v.window != window) DKAdjustSetPose(v, CGAffineTransformIdentity);
+        else DKAdjustSetPose(v, v == dock || v == camera ? dockPose : t);
     }
     [CATransaction commit];
     if (_position.x == _target.x && _position.y == _target.y) {
@@ -197,23 +197,25 @@ static CMAcceleration DKPoseOrient(CMAcceleration gravity, UIInterfaceOrientatio
         _orientation = orientation;
         _neutral = gravity;
         _calibrated = YES;
+        _lead = _position;
         _target = (DKPose){0, 0};
-        if (_link) _link.paused = NO;
+        _link.paused = _frozen;
         return;
     }
-    if (_frozen) return;
-    // Gravity projected into the interface plane, relative to the user's resting posture.
-    double x = gravity.x - _neutral.x;
-    double y = DKPosePitch(_neutral.y, _neutral.z, gravity.y, gravity.z);
-    DKPose target = DKPoseTarget(x, y, _gain);
-    if (hypot(target.x - _target.x, target.y - _target.y) < 0.008 && _link) return;
+    DKPose tilt = DKPoseTilt(_neutral.x, _neutral.y, _neutral.z, gravity.x, gravity.y, gravity.z);
+    DKPose target = DKPoseTarget(tilt.x, tilt.y, _gain);
+    // Always deliver the last step to identity, even below the jitter threshold.
+    if (target.x == 0 && target.y == 0) {
+        if (_target.x == 0 && _target.y == 0) return;
+    } else if (hypot(target.x - _target.x, target.y - _target.y) < 0.008) return;
     _target = target;
     if (!_link) {
         _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
         DKRefreshRateConfigureDisplayLink(_link, DKRefreshRateClientUIOverride, window.screen);
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
-    _link.paused = NO;
+    // Track the latest attitude without moving the controls under the finger.
+    _link.paused = _frozen;
 }
 
 - (void)reconcile {
@@ -257,7 +259,7 @@ void DKGlassMotionReload(void) {
     [gMotion stop:@"配置变化"];
     gMotion.enabled = [prefs boolForKey:kEnabled];
     gMotion.pausesForTouch = ![prefs boolForKey:kIgnoreTouches];
-    gMotion.gain = DKPoseRead(kSensitivity, 90, 20, 200) / 18.0;
+    gMotion.gain = DKPoseRead(kSensitivity, 90, 20, 200) / 20.0;
     gMotion.offset = DKPoseRead(kOffset, kDefaultOffset, 0, 10);
     gMotion.angle = DKPoseRead(kAngle, kDefaultAngle, 0, 20) * M_PI / 1800.0;
     gMotion.response = DKPoseRead(kResponse, kDefaultResponse, 3, 24);
@@ -267,9 +269,15 @@ void DKGlassMotionReload(void) {
 void DKGlassMotionPage(UIViewController *leaf, UIViewController *hud, BOOL playing) {
     if (!gMotion) DKGlassMotionReload();
     if (leaf != gMotion.leaf || hud != gMotion.hud) {
-        if (gMotion.enabled) [gMotion stop:@"切换作品"];
+        BOOL continuous = gMotion.motion.deviceMotionActive && hud.viewIfLoaded.window &&
+            gMotion.hud.viewIfLoaded.window == hud.viewIfLoaded.window;
+        if (gMotion.enabled && !continuous) [gMotion stop:@"切换作品"];
         gMotion.leaf = leaf;
         gMotion.hud = hud;
+        if (continuous) {
+            [gMotion collect];
+            gMotion.link.paused = gMotion.frozen;
+        }
     }
     gMotion.playing = playing;
     if (gMotion.enabled) [gMotion reconcile];
@@ -299,7 +307,7 @@ void DKGlassMotionTouch(UIWindow *window, BOOL down) {
     if (!gMotion.enabled || window != gMotion.hud.viewIfLoaded.window || !gMotion.pausesForTouch) return;
     gMotion.touching = down;
     gMotion.frozen = down;
-    if (down) { gMotion.link.paused = YES; gMotion.previous = 0; }
+    if (down) { gMotion.link.paused = YES; gMotion.previous = 0; gMotion.lead = gMotion.position; }
     else if (gMotion.motion.deviceMotionActive) {
         [gMotion collect];
         gMotion.link.paused = NO;

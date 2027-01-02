@@ -44,19 +44,21 @@ static char kDKLastResumedAwemeKey;
 
 #pragma mark - 真实播放器接口探测与调用（ABI 校验）
 
-// BDSimMediaPlayer forwards several selectors. Method lookup on the forwarding
-// object cannot see them, so read the actual controller for this binding.
+// Both the legacy factory and the TT branch of BDSimProxyPlayer can return
+// ALMVideoPlayerWrapper. Its forwarded getters are invisible to method lookup.
 static id DKPBController(id decoder) {
-    if (DKFilterIsClass(decoder, @"BDSimMediaPlayer"))
-        return DKFilterObject(decoder, @selector(playerController));
-    return decoder;
+    id controller = DKFilterIsClass(decoder, @"BDSimMediaPlayer")
+        ? DKFilterObject(decoder, @selector(playerController)) : decoder;
+    if (DKFilterIsClass(controller, @"BDSimProxyPlayer"))
+        controller = DKFilterObject(controller, @selector(player)) ?: controller;
+    if (DKFilterIsClass(controller, @"ALMVideoPlayerWrapper"))
+        controller = DKFilterObject(controller, @selector(player));
+    return controller;
 }
 
 static id DKPBEngine(id decoder) {
-    id controller = DKPBController(decoder);
-    if (controller != decoder) {
-        // Depending on the active route we get a proxy, or its backend directly.
-        id backend = DKFilterIsClass(controller, @"BDSimProxyPlayer") ? DKFilterObject(controller, @selector(player)) : controller;
+    id backend = DKPBController(decoder);
+    if (backend != decoder) {
         id engine = DKFilterObject(backend, @selector(engine));
         if (DKFilterIsClass(engine, @"UniAVEngine") && DKFilterMethod(object_getClass(engine), @selector(setSpeed:), "v", @[@"f"]))
             return engine;
@@ -178,6 +180,7 @@ static void DKPBReleaseSpeed(AWEPlayVideoViewController *vc) {
     if (!state) return;
     [state.timer invalidate];
     state.timer = nil;
+    [state prepareSpeedRange:0];
     state.generation++;
     [state.marks removeFromSuperview];
     [state.cancel removeFromSuperview];
@@ -234,19 +237,35 @@ static BOOL DKPBWriteSelectedRate(AWEPlayVideoViewController *vc, DKPlaybackSess
     state.engineTarget = DKPBEngine(state.decoder);
     if (!state.engineTarget) state.engineTried = NO;
     double input = state.engineTried && state.engineInput > 0 ? state.engineInput : rate;
+    BOOL extended = [state prepareSpeedRange:input];
+    // Keep the selected rate intact when the running kernel needs correction.
+    id kernel = input != rate ? DKFilterObject(state.engineTarget, @selector(player)) : nil;
+    BOOL direct = DKFilterIsClass(kernel, @"TTVideoEngineOwnPlayer") &&
+        DKFilterMethod(object_getClass(kernel), @selector(setPlayerPlaybackSpeed:), "v", @[@"d"]);
+    if (input > 10 && !(extended && direct)) {
+        input = state.engineInput = rate;
+        direct = NO;
+    }
     NSArray *targets = state.engineTried && state.engineTarget ? @[state.engineTarget] :
         (state.decoderTried && state.decoder ? @[state.decoder] : DKPBPlayerTargets(vc));
     for (id target in targets) {
         NSString *used = nil;
         state.writing = YES;
-        BOOL written = DKPBWriteRate(vc, target, input, &used);
+        BOOL written;
+        if (direct) {
+            ((void (*)(id, SEL, double))objc_msgSend)(kernel, @selector(setPlayerPlaybackSpeed:), input);
+            used = @"TTVideoEngineOwnPlayer.setPlayerPlaybackSpeed:(double)";
+            written = YES;
+        } else {
+            written = DKPBWriteRate(vc, target, input, &used);
+        }
         state.writing = NO;
         if (!written) continue;
         if (!state.writtenTarget && !isfinite(state.beforeWrite))
             state.beforeWrite = state.pressing ? state.beforePress : previous;
         if (state.writtenTarget != target && objc_getAssociatedObject(state.writtenTarget, &kDKPBTargetOwner) == state)
             objc_setAssociatedObject(state.writtenTarget, &kDKPBTargetOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        state.lastWrite = input;
+        state.lastWrite = direct ? rate : input;
         state.writtenTarget = target;
         state.matched = used;
         state.accepted = DKPBReadPlayerRate(vc, target);
@@ -262,6 +281,7 @@ static BOOL DKPBWriteSelectedRate(AWEPlayVideoViewController *vc, DKPlaybackSess
         return YES;
     }
     state.failure = @"播放器不提供适配的速率接口";
+    [state prepareSpeedRange:0];
     if (vc.viewIfLoaded.window) DKPBShowPrompt(vc, @"倍速未生效", state.failure);
     state.sampling = NO;
     [state report:@"rate_unavailable"];
@@ -581,6 +601,14 @@ void DKPBStartSegment(DKPlaybackSession *s) {
 
 static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
     if (!s.sampling || s->segment.pending) return;
+    BOOL adjusted = s.engineTried && s.engineInput > 0 && s.engineInput != s.requested;
+    // The player can stop scaling while a lock is active. Drop the correction
+    // as soon as the kernel reports the raw input as its real output.
+    if (adjusted && DKRateMatches(DKPBRealRate(s), s.engineInput)) {
+        s.engineInput = s.requested;
+        DKPBWriteSelectedRate(s.leaf, s, s.requested, @"恢复设定倍率", YES);
+        return;
+    }
     double measured = DKRateSample(&s->samples, wall, media, YES);
     if (!isfinite(measured)) {
         if (wall - s.meterStart > 8.0) {
@@ -599,7 +627,7 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
     double reported = DKPBRealRate(s);
     if (!(reported > 0) || (!DKRateMatches(measured, reported) && DKRateMatches(measured, s.reported)))
         reported = s.reported;
-    if (!ok && elapsed < 1.1 && !DKRateMatches(measured, reported) && !(s.engineInput > s.requested && measured > s.requested)) return;
+    if (DKRateNeedsMoreTime(measured, s.requested, reported, elapsed)) return;
     s.measured = measured;
     if (reported > 0) s.reported = reported;
     if (!ok) {
@@ -611,7 +639,7 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
             s.engineInput = DKRateEngineInput(s.requested, s.accepted, reported, measured);
             [s report:@"rate_try_engine"];
             if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"底层播放引擎", YES)) return;
-        } else if (s.engineTried && s.engineInput > s.requested) {
+        } else if (adjusted) {
             // Keep the adjustment only if the new window actually reaches the target.
             s.engineInput = s.requested;
             if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"撤销倍率补偿", YES)) return;
@@ -633,6 +661,7 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
     }
     if (!s.confirmed) {
         s.confirmed = s.requested;
+        s.corrections = 0;
         [DKSmartPlaybackEngine shared].speedControlVerified = YES;
         [s report:@"rate_verified"];
         DKPBUpdateSpeedView(s.speedView);
@@ -640,7 +669,7 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
         if (s.manual && !s.pressing && !s.locked && !s.active)
             DKPBShowPrompt(s.leaf, @"时间轴已核验", [NSString stringWithFormat:@"实测 %.2fx", measured]);
     }
-    if (s.engineTried && s.engineInput > s.requested) {
+    if (adjusted || s.pressing || s.locked) {
         s->samples.count = 0;
         s.meterStart = wall;
     } else if (elapsed >= (fabs(s.requested - 3) < 0.005 ? 5 : 2)) {
@@ -793,6 +822,9 @@ void DKPBPressBegan(id owner) {
     s.engineTried = s.decoderTried = NO;
     if (!s.writtenTarget) s.beforeWrite = s.beforePress;
     DKPBResetMeter(s, target);
+    // Native start can write the rate before handleLongPressFastSpeedStart: returns.
+    s.engineTarget = DKPBEngine(s.decoder);
+    [s prepareSpeedRange:target];
     [s report:@"press_begin"];
 }
 
@@ -832,6 +864,7 @@ void DKPBPressEnded(id owner, BOOL locked) {
     s.beforePress = NAN;
     DKPBUpdateSpeedView(s.speedView);
     if (DKPBHeld(s.leaf)) {
+        [s prepareSpeedRange:0];
         s.sampling = NO;
         s.confirmed = s.requested = s.engineInput = 0;
     } else if (restore > 0)
@@ -847,8 +880,8 @@ void DKPBLockChanged(id owner, BOOL locked) {
 
 static void DKPBObserveRate(DKPlaybackSession *s, double rate) {
     s.reported = rate;
-    if (s.writing || s->segment.pending || !s.requested || fabs(rate - s.requested) < 0.005 ||
-        (s.engineTried && (fabs(rate - s.lastWrite) < 0.005 || DKRateMatches(rate, s.requested)))) return;
+    if (s.writing || s->segment.pending || !s.requested || DKRateMatches(rate, s.requested) ||
+        (s.engineTried && DKRateMatches(rate, s.lastWrite))) return;
     if ((s.pressing || s.locked) && !s.failure && s.corrections < 2) {
         // A native lock can write 2x again after the controller's end handler returns.
         double request = s.requested;
@@ -857,8 +890,13 @@ static void DKPBObserveRate(DKPlaybackSession *s, double rate) {
             DKPlaybackSession *live = weak;
             if (!(live.pressing || live.locked) || live.requested != request || live.corrections >= 2 ||
                 live != DKPBCurrentSession(live.workID, NO) || DKPBHeld(live.leaf) || live.failure) return;
-            if (fabs(DKPBReadPlayerRate(live.leaf, live.decoder) - rate) < 0.005) {
+            // A native 2x overwrite may send only the scaled 1.7x callback.
+            // Compare the current selection with the request, not with that callback.
+            double selected = DKPBReadPlayerRate(live.leaf, live.decoder);
+            if (selected > 0 && !DKRateMatches(selected, request) &&
+                !(live.engineTried && DKRateMatches(selected, live.lastWrite))) {
                 live.corrections++;
+                live.engineTried = live.decoderTried = NO;
                 DKPBWriteSelectedRate(live.leaf, live, request, @"原生手势回写", YES);
             }
         });
@@ -877,6 +915,7 @@ void DKPBUserSelectedNativeRate(double rate) {
     if (s.writtenTarget && objc_getAssociatedObject(s.writtenTarget, &kDKPBTargetOwner) == s)
         objc_setAssociatedObject(s.writtenTarget, &kDKPBTargetOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     s.writtenTarget = s.pressOwner = nil;
+    [s prepareSpeedRange:0];
     s.locked = NO;
     s.beforeWrite = NAN;
     s.manual = YES;

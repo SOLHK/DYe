@@ -3,32 +3,46 @@
 
 typedef struct { double x, y; } DKPose;
 
-// In portrait an upright phone has almost no first-order change in gravity.y.
-// Project onto the tangent of the resting pitch, using z as well as y.
-static inline double DKPosePitch(double y0, double z0, double y, double z) {
+// Orthogonal axes tangent to the resting gravity vector. With an angled grip,
+// pitching the device should not also move the glass sideways.
+static inline DKPose DKPoseTilt(double x0, double y0, double z0, double x, double y, double z) {
     double length = hypot(y0, z0);
-    return length > 0.1 ? (z0 * y - y0 * z) / length : y0 - y;
+    if (length < 0.1) {
+        DKPose side = {copysign(1, x0) * (z - z0), y0 - y};
+        return side;
+    }
+    DKPose tilt = {length * x - x0 * (y0 * y + z0 * z) / length, (z0 * y - y0 * z) / length};
+    return tilt;
 }
 
 static inline DKPose DKPoseTarget(double x, double y, double sensitivity) {
     double length = hypot(x, y);
     DKPose result = {0, 0};
-    if (!isfinite(length) || length <= 0.008) return result;
-    double factor = fmin(1.0, (length - 0.008) * sensitivity) / length;
+    if (!isfinite(length) || length <= 0.015) return result;
+    double factor = tanh((length - 0.015) * sensitivity) / length;
     result.x = x * factor;
     result.y = y * factor;
     return result;
 }
 
 static inline DKPose DKPoseDock(DKPose position) {
-    double gain = fmin(1.4, 1.0 / fmax(0.01, hypot(position.x, position.y)));
+    double gain = 1 + 0.16 * (1 - hypot(position.x, position.y));
     DKPose dock = {position.x * gain, position.y * gain};
     return dock;
 }
 
-static inline DKPose DKPoseStep(DKPose from, DKPose target, double dt, double response) {
-    double gain = 1 - exp(-fmin(0.05, fmax(0, dt)) * response);
-    if (hypot(from.x - target.x, from.y - target.y) < 0.002) return target;
-    DKPose next = {from.x + (target.x - from.x) * gain, from.y + (target.y - from.y) * gain};
+// Exact critically damped response to each sensor sample, independent of display Hz.
+static inline DKPose DKPoseStep(DKPose from, DKPose *lead, DKPose target, double dt, double response) {
+    double t = 2 * response * fmin(0.05, fmax(0, dt));
+    double decay = exp(-t);
+    DKPose next = {target.x + (from.x - target.x + (lead->x - target.x) * t) * decay,
+                   target.y + (from.y - target.y + (lead->y - target.y) * t) * decay};
+    lead->x = target.x + (lead->x - target.x) * decay;
+    lead->y = target.y + (lead->y - target.y) * decay;
+    if (hypot(next.x - target.x, next.y - target.y) < 0.001 &&
+        hypot(lead->x - target.x, lead->y - target.y) < 0.001) {
+        *lead = target;
+        return target;
+    }
     return next;
 }

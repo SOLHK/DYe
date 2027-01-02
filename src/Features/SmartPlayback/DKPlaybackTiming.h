@@ -15,7 +15,7 @@ static inline double DKRateSample(DKRateWindow *w, double wall, double media, bo
     }
     double dt = wall - w->lastWall, dp = media - w->lastMedia;
     if (w->count && dt >= 0 && dt < 0.065) return NAN;
-    if (!w->count || dt <= 0 || dt > 0.75 || dp <= 0 || dp > 10.6 * dt + 0.08 ||
+    if (!w->count || dt <= 0 || dt > 0.75 || dp <= 0 || dp > 12.0 * dt + 0.08 ||
         (w->count >= 3 && fabs(dp - w->slope * dt) > fmax(0.09, w->slope * dt * 0.38))) {
         w->wall = w->lastWall = wall;
         w->media = w->lastMedia = media;
@@ -30,16 +30,26 @@ static inline double DKRateSample(DKRateWindow *w, double wall, double media, bo
 }
 
 static inline bool DKRateMatches(double measured, double requested) {
-    return isfinite(measured) && requested > 0 && fabs(measured - requested) <= fmax(0.025, requested * 0.045);
+    return isfinite(measured) && requested > 0 && fabs(measured - requested) < 0.005;
 }
 
-// Correct a proportional slowdown only when the engine and the media clock agree.
-// A stall or a hard cap (e.g. 10x -> 1.7x) is not a calibration measurement.
+// Near the requested rate, give the clock time to average out a frame of
+// timestamp jitter. This is a reason to wait, never a reason to report success.
+static inline bool DKRateNeedsMoreTime(double measured, double requested, double reported, double elapsed) {
+    if (DKRateMatches(measured, requested)) return false;
+    if (fabs(measured - requested) * elapsed < 0.05 && !DKRateMatches(measured, reported))
+        return elapsed < 2.4;
+    return elapsed < 1.1 && !(reported > 0 && fabs(measured - reported) <= reported * 0.05);
+}
+
+// Only a matching real-speed signal and clock can establish a proportional error.
+// Never amplify a stall, an unaccepted write or a hard limit such as 10x -> 1.7x.
 static inline double DKRateEngineInput(double requested, double configured, double real, double measured) {
-    if (requested <= 1 || requested >= 10 || !DKRateMatches(configured, requested) ||
-        !(real >= requested / 1.2 && real < requested) || !(fabs(measured - real) <= real * 0.05) ||
-        DKRateMatches(measured, requested)) return requested;
-    return fmin(10, requested * requested / real);
+    if (!DKRateMatches(configured, requested) || DKRateMatches(real, requested) ||
+        !(real >= requested / 1.2 && real <= requested * 1.2) ||
+        !(fabs(measured - real) <= fmin(real * 0.05, fabs(real - requested) * 0.35)) || DKRateMatches(measured, requested) ||
+        (measured - requested) * (real - requested) <= 0) return requested;
+    return requested * requested / real;
 }
 
 typedef struct {

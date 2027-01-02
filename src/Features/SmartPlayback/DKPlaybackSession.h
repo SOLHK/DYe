@@ -16,6 +16,7 @@
 @property(nonatomic, weak) id decoder;
 @property(nonatomic, weak) id writtenTarget;
 @property(nonatomic, weak) id engineTarget;
+@property(nonatomic, weak) id extendedPlayer;
 @property(nonatomic, weak) id pressOwner;
 @property(nonatomic, weak) AFDFastSpeedView *speedView;
 @property(nonatomic, weak) UIView *slider;
@@ -31,6 +32,7 @@
 - (void)clearSegment;
 - (void)showMenu;
 - (void)report:(NSString *)event;
+- (BOOL)prepareSpeedRange:(double)input;
 @end
 
 #ifdef __cplusplus
