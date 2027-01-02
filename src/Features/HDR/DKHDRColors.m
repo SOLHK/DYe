@@ -199,6 +199,8 @@ static DKHDRGlyphKind DKHDRClassifyGlyphImage(UIImage *image) {
 @interface DKHDRLayerRangeRecord : NSObject
 @property (nonatomic, copy) NSString *originalRange;
 @property (nonatomic, copy) NSString *originalFormat;
+@property (nonatomic) CGFloat originalHeadroom;
+@property (nonatomic) CGFloat appliedHeadroom;
 @property (nonatomic, weak) DKHDRBinding *drawing;
 @property (nonatomic, weak) DKHDRBinding *fill;
 @end
@@ -398,12 +400,17 @@ static UIColor *DKFromCG(CGColorRef color) {
         if (![layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
             layer.preferredDynamicRange = CADynamicRangeHigh;
         }
-        // 数字和底栏文字的绘制缓冲区需要保留超出 SDR 的分量。图像和路径自身携带标记。
-        if ((_role == DKHDRCounts || _role == DKHDRDockText) && (_field == DKText || _field == DKRichText)
-            && ![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
-            if (!_rangeRecord.originalFormat) _rangeRecord.originalFormat = layer.contentsFormat;
-            layer.contentsFormat = kCAContentsFormatRGBA16Float;
-            [layer setNeedsDisplay];
+        if ((_role == DKHDRCounts || _role == DKHDRDockText) && (_field == DKText || _field == DKRichText)) {
+            if (!_rangeRecord.originalFormat) {
+                _rangeRecord.originalFormat = layer.contentsFormat;
+                _rangeRecord.originalHeadroom = layer.contentsHeadroom;
+            }
+            _rangeRecord.appliedHeadroom = _factor;
+            if (layer.contentsHeadroom != _factor) layer.contentsHeadroom = _factor;
+            // UIKit may select RGBA8 while invalidating the label. The format
+            // request must follow all invalidation, including setNeedsDisplay.
+            if (![layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float])
+                layer.contentsFormat = kCAContentsFormatRGBA16Float;
         }
     }
 }
@@ -418,6 +425,8 @@ static UIColor *DKFromCG(CGColorRef color) {
             if ([layer.preferredDynamicRange isEqual:CADynamicRangeHigh]) {
                 layer.preferredDynamicRange = _rangeRecord.originalRange;
             }
+            if (_rangeRecord.originalFormat && fabs(layer.contentsHeadroom - _rangeRecord.appliedHeadroom) < 0.001)
+                layer.contentsHeadroom = _rangeRecord.originalHeadroom;
             if (_rangeRecord.originalFormat && [layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]) {
                 layer.contentsFormat = _rangeRecord.originalFormat;
             }
@@ -478,9 +487,9 @@ static UIColor *DKFromCG(CGColorRef color) {
             }
         }
     }
-    if (_field != DKYYLayer) [self releaseDrawingLayer];
     [_layer setNeedsDisplay];
     [_view setNeedsDisplay];
+    if (_field != DKYYLayer) [self releaseDrawingLayer];
     _hasImageRange = NO;
     _appliedTint = _nativeTint = nil;
     _original = _applied = nil;
@@ -623,14 +632,12 @@ static UIColor *DKFromCG(CGColorRef color) {
     }
     if (nextValue != _original) {
         [self write:nextValue];
-        // A UILabel ink update can change its backing format. Keep the original
-        // snapshot for SDR restoration and reassert the format after UIKit writes.
-        if (_field == DKText || _field == DKRichText) [self prepareDrawingLayer];
     }
     [_layer setNeedsDisplay];
     if (_view.layer && _view.layer != _layer) [_view.layer setNeedsDisplay];
     [_view setNeedsDisplay];
     _applied = [self read];
+    if (_field == DKText || _field == DKRichText) [self prepareDrawingLayer];
 }
 
 @end

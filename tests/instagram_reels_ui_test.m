@@ -54,8 +54,13 @@ void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
     if (!compact) gDockExpandSpyCalls++;
 }
 
+static NSMutableArray<NSString *> *bindingFailures;
 static void expect(BOOL condition, NSString *message) {
     gChecks++;
+    if (!condition && bindingFailures) {
+        [bindingFailures addObject:message];
+        return;
+    }
     if (!condition) {
         @throw [NSException exceptionWithName:@"InsReelsRegression" reason:message userInfo:nil];
     }
@@ -92,6 +97,7 @@ static void verifyHDRBindings(UIView *stage) {
     count.textColor = UIColor.whiteColor;
     [page.view addSubview:count];
     NSString *format = count.layer.contentsFormat;
+    CGFloat originalHeadroom = count.layer.contentsHeadroom;
     NSString *range = outline.preferredDynamicRange;
     UIImage *red = [DKInstagramIconView dockIconImageForKind:DKInstagramDockIconReels
                                                    selected:YES lightInk:YES redInk:YES side:22];
@@ -108,9 +114,10 @@ static void verifyHDRBindings(UIView *stage) {
     DKHDRUpdateColors(page, rail | (1u << DKHDRDockIcons), 2.4);
     expect(outline && CGColorGetContentHeadroom(outline.strokeColor) > 2.3 &&
            [outline.preferredDynamicRange isEqual:CADynamicRangeHigh], @"HDR heart has explicit headroom");
-    expect(count.textColor.linearExposure > 2.3 && [count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float],
-           [NSString stringWithFormat:@"Right rail numbers retain their HDR drawing format (exposure %.3f, format %@, range %@)",
-                count.textColor.linearExposure, count.layer.contentsFormat, count.layer.preferredDynamicRange]);
+    expect(count.textColor.linearExposure > 2.3 && [count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float]
+           && count.layer.contentsHeadroom > 2.3,
+           [NSString stringWithFormat:@"Right rail numbers retain their HDR drawing format (exposure %.3f, format %@, range %@, headroom %.3f)",
+                count.textColor.linearExposure, count.layer.contentsFormat, count.layer.preferredDynamicRange, count.layer.contentsHeadroom]);
     expect(CGImageGetContentHeadroom(icon.image.CGImage) > 1 && title.textColor.linearExposure == 1,
            @"Enabling just Dock icons keeps the title at SDR");
     [heart setActive:NO animated:NO];
@@ -129,7 +136,7 @@ static void verifyHDRBindings(UIView *stage) {
     DKHDRRestoreColors();
     expect(icon.image == red && [outline.preferredDynamicRange isEqual:range] &&
            CGColorGetContentHeadroom(outline.fillColor) <= 1 && [count.layer.contentsFormat isEqual:format] &&
-           count.textColor.linearExposure == 1 && !DKHDRBoundTargetCount(), @"SDR restores original drawing surfaces");
+           count.layer.contentsHeadroom == originalHeadroom && count.textColor.linearExposure == 1 && !DKHDRBoundTargetCount(), @"SDR restores original drawing surfaces");
     // The non-following glass bar draws both parts into one UIImage. Sample each half in linear light.
     UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
     fmt.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
@@ -923,7 +930,10 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
            @"Strong horizontal flick preserves inertia overshoot and settles cleanly to rest");
 
     // 7d2. SDR、HDR 降级和未选中文字。
+    bindingFailures = [NSMutableArray array];
     verifyHDRBindings(stage);
+    NSArray *hdrErrors = bindingFailures.copy;
+    bindingFailures = nil;
     CGFloat factor = DKHDRAutoExposure(1, 1, 1, 1, 2.0);
     expect(factor > 1 && DKHDRAutoExposure(1, 1, 0, 1, 2.0) == 1 &&
            DKHDRAutoExposure(1, 1, 1, 0, 2.0) == 1, @"Only actual HDR output qualifies");
@@ -1168,6 +1178,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(stage.subviews.count == 0, @"Turning Instagram style OFF leaves zero orphan subviews");
     expect(playHits == 0 && muteHits == 0, @"Programmatic state transitions do not fire fake tap callbacks");
     expect(lastRoutedTab == DKInsBottomTabReels || tabRoutes == 0, @"Tab routing callback clean");
+    expect(hdrErrors.count == 0, [hdrErrors componentsJoinedByString:@"\nFAIL "]);
 }
 
 @interface DKInsReelsTestAppDelegate : UIResponder <UIApplicationDelegate>
