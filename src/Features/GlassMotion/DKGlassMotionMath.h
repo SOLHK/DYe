@@ -3,14 +3,27 @@
 
 typedef struct { double x, y; } DKPose;
 
+// In portrait an upright phone has almost no first-order change in gravity.y.
+// Project onto the tangent of the resting pitch, using z as well as y.
+static inline double DKPosePitch(double y0, double z0, double y, double z) {
+    double length = hypot(y0, z0);
+    return length > 0.1 ? (z0 * y - y0 * z) / length : y0 - y;
+}
+
 static inline DKPose DKPoseTarget(double x, double y, double sensitivity) {
     double length = hypot(x, y);
     DKPose result = {0, 0};
-    if (!isfinite(length) || length <= 0.012) return result;
-    double factor = fmin(1.0, (length - 0.012) * sensitivity) / length;
+    if (!isfinite(length) || length <= 0.008) return result;
+    double factor = fmin(1.0, (length - 0.008) * sensitivity) / length;
     result.x = x * factor;
     result.y = y * factor;
     return result;
+}
+
+static inline DKPose DKPoseDock(DKPose position) {
+    double gain = fmin(1.4, 1.0 / fmax(0.01, hypot(position.x, position.y)));
+    DKPose dock = {position.x * gain, position.y * gain};
+    return dock;
 }
 
 static inline DKPose DKPoseStep(DKPose from, DKPose target, double dt, double response) {

@@ -13,9 +13,9 @@
 static AWEPlayInteractionViewController *page;
 static AWEPlayVideoViewController *leaf;
 static AWEAwemeModel *work;
-static BOOL playing = YES, capped, live, fail;
+static BOOL playing = YES, capped, slowed, live, fail;
 static NSUInteger jumps, starts;
-static double position, lastWall, rate = 1.35;
+static double position, lastWall, rate = 1.35, configured = 1.35;
 static NSMutableString *report;
 static void check(BOOL ok, NSString *name) {
     if (!ok) fail = YES;
@@ -39,7 +39,37 @@ static void check(BOOL ok, NSString *name) {
 - (float)playbackRate { return rate; }
 - (void)play { starts++; playing = YES; }
 @end
-static AWEVideoPlayerController *decoder;
+// The configured rate and real media slope differ on the affected 41.7 path.
+@interface TestVideoEngine : NSObject
+@end
+@implementation TestVideoEngine
+- (void)setPlaybackSpeed:(double)value {
+    configured = value;
+    rate = capped ? fmin(value, 2) : (slowed ? value * .85 : value);
+}
+- (double)playbackSpeed { return configured; }
+@end
+@interface TestPlayerBackend : NSObject
+@property(nonatomic, strong) TestVideoEngine *player;
+@end
+@implementation TestPlayerBackend
+@end
+@interface BDSimProxyPlayer : NSObject
+@property(nonatomic, strong) TestPlayerBackend *player;
+@end
+@implementation BDSimProxyPlayer
+- (double)playbackRate { return configured; }
+- (double)realPlaybackRate { return rate; }
+@end
+@interface BDSimMediaPlayer : AWEVideoPlayerController
+@property(nonatomic, strong) BDSimProxyPlayer *playerController;
+- (void)playOpt:(BOOL)option;
+@end
+@implementation BDSimMediaPlayer
+- (void)play { [super play]; }
+- (void)playOpt:(BOOL)option { starts++; playing = YES; }
+@end
+static BDSimMediaPlayer *decoder;
 
 @interface AWEPlayInteractionViewController (Host)
 - (BOOL)onVideoPlayerViewSingleClicked:(id)gesture;
@@ -48,6 +78,7 @@ static AWEVideoPlayerController *decoder;
 - (void)setModel:(id)model;
 - (void)updatePlaybackRate:(double)value;
 - (void)resumePlayVideo;
+- (void)setPlayerSeekTime:(double)t completion:(void (^)(BOOL))done;
 - (void)player:(id)player didChangePlaybackRate:(double)value;
 @end
 @implementation AWEPlayVideoViewController
@@ -68,10 +99,18 @@ static AWEVideoPlayerController *decoder;
 - (void)player:(id)player realSpeedDidChange:(double)value {}
 - (void)updatePlaybackRate:(double)value {
     [decoder currentPlaybackTime];
-    rate = capped ? fmin(value, 2) : value;
+    configured = value;
+    rate = capped ? fmin(value, 2) : (slowed && value == 3 ? value * .85 : value);
     [self player:decoder didChangePlaybackRate:rate];
 }
 - (double)getPlayerVideoDuration { return 120; }
+- (void)setPlayerSeekTime:(double)t completion:(void (^)(BOOL))done {
+    jumps++;
+    position = t;
+    lastWall = CACurrentMediaTime();
+    configured = rate = 1;
+    if (jumps > 1) done(YES); // first landing must be detected without a callback
+}
 @end
 
 @implementation AWEDPlayerViewController_Merge
@@ -83,13 +122,6 @@ static AWEVideoPlayerController *decoder;
 - (BOOL)forbidResumePlayFromBackground { return NO; }
 - (void)playOrResumeVideo:(NSInteger)source { [decoder play]; }
 - (void)onPlayerSingleClick:(BOOL)value { [leaf play]; }
-- (void)seekToTime:(double)t completion:(void (^)(BOOL))done {
-    jumps++;
-    position = t;
-    lastWall = CACurrentMediaTime();
-    rate = 1;
-    done(YES);
-}
 @end
 
 @implementation AWEPlayInteractionViewController
@@ -138,6 +170,7 @@ BOOL DKGlassOSAvailable(void) { return YES; }
 void DKGlassMotionPage(UIViewController *vc, UIViewController *hud, BOOL playingNow) {}
 void DKGlassMotionPageHidden(UIViewController *vc) {}
 void DKGlassMotionPlaying(UIViewController *vc, BOOL playingNow) {}
+void DKInsPlayerNotifyPause(UIViewController *vc, id player) {}
 NSString *DKGlassMotionDiagnostics(void) { return @""; }
 UIViewController *DKPlayInteractionControllerForView(UIView *v) { return page; }
 void DKProgressTimeRegisterObserver(NSString *key, DKProgressTimeObserver observer) {}
@@ -175,9 +208,12 @@ static void run(void) {
     DKPBUpdateSpeedView(hint);
     DKPlaybackSession *s = DKPBCurrentSession(nil, NO);
     check(s.pressing && rate == 3 && !s.confirmed && ![hint.bottomTextView.text containsString:@"3 倍速"], @"setter alone is not proof");
+    slowed = YES;
     [leaf updatePlaybackRate:2];
     waitFor(5.7, ^{
-        check(s.confirmed == 3 && DKRateMatches(s.measured, 3) && [hint.bottomTextView.text isEqual:@"下滑松手锁定 3 倍速"], @"3x survives native overwrite and verified hint agrees");
+        check(s.engineTried && s.engineInput > 3 && s.confirmed == 3 && DKRateMatches(s.measured, 3)
+              && [hint.bottomTextView.text isEqual:@"下滑松手锁定 3 倍速"], @"3x survives overwrite and corrects measured 2.55x on the active engine");
+        slowed = NO;
         [press handleLongPressFastSpeedEnd:CGPointZero];
         check(fabs(rate - 1.35) < 0.001, @"release restores actual pre-press rate");
         [prefs setInteger:1000 forKey:DKPBPressRateKey];
@@ -191,20 +227,22 @@ static void run(void) {
             check(!s.locked && fabs(rate - 1.35) < 0.001, @"unlock restores actual rate");
             capped = YES;
             [press handleLongPressFastSpeedStart:nil];
-            waitFor(1.85, ^{
+                waitFor(2.5, ^{
                 check(s.failure.length && DKRateMatches(s.measured, 2) && s.confirmed != 10, @"2x decoder clamp is reported");
                 [press handleLongPressFastSpeedEnd:CGPointZero];
                 capped = NO;
                 if (s) {
                     s->segment = (DKSegmentClock){.a = 10, .b = 20};
                     s.duration = 120;
-                    s.active = YES;
-                    position = 22;
-                    DKPBWake(s);
+                    playing = NO;
+                    position = 15;
+                    DKPBStartSegment(s);
                 }
                 waitFor(0.75, ^{
-                    check(jumps == 1 && position >= 10 && position < 20 && fabs(rate - 1.35) < .001, @"single seek and rate restore");
+                    check(playing && jumps == 1 && position >= 10 && position < 12 && fabs(rate - 1.35) < .001, @"paused mid-range starts at A with rate restored");
                     check(DKPBBlocksPaging(@"42"), @"active segment owns end behavior");
+                    [leaf playerWillLoopPlaying:decoder];
+                    check(jumps == 2 && position == 10, @"end callback returns to A once");
                     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
                     [nc postNotificationName:UIApplicationWillResignActiveNotification object:nil];
                     check(!DKPBHeld(leaf), @"transient inactivity does not arm");
@@ -214,12 +252,20 @@ static void run(void) {
                     NSUInteger before = starts;
                     [leaf resumePlayVideo];
                     [decoder play];
-                    check(DKPBHeld(leaf) && ![leaf play] && starts == before, @"no resume entry reaches decoder");
+                    [decoder playOpt:YES];
+                    check(DKPBHeld(leaf) && DKPBReturnHeldOnPage(page) && ![leaf play] && starts == before, @"no resume entry reaches decoder");
+                    [leaf playStatusDidChangeForIsPlaying:YES loop:NO];
+                    check(!playing, @"late playback status re-applies the hold");
                     [page onVideoPlayerViewSingleClicked:nil];
                     check(!DKPBHeld(leaf) && starts == before + 1, @"explicit tap plays");
                     AWEAwemeModel *next = [AWEAwemeModel new];
                     next.itemID = @"43";
+                    [nc postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+                    [nc postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+                    [nc postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+                    check(DKPBHeld(leaf), @"second return holds the same work until a swipe");
                     [leaf setModel:next];
+                    check(!DKPBHeld(leaf) && [leaf play] && playing, @"reused player may play the next work");
                     check(!s.timer && !DKPBBlocksPaging(@"42"), @"reuse cancels old timer and paging guard");
                     check(DKPBCurrentSession(@"43", YES) != nil, @"new video independently eligible");
                     live = YES;
@@ -243,7 +289,10 @@ static void run(void) {
     _window.rootViewController = root;
     work = [AWEAwemeModel new];
     work.itemID = @"42";
-    decoder = [AWEVideoPlayerController new];
+    decoder = [BDSimMediaPlayer new];
+    decoder.playerController = [BDSimProxyPlayer new];
+    decoder.playerController.player = [TestPlayerBackend new];
+    decoder.playerController.player.player = [TestVideoEngine new];
     leaf = [AWEPlayVideoViewController new];
     page = [AWEPlayInteractionViewController new];
     page.isDisplaying = YES;

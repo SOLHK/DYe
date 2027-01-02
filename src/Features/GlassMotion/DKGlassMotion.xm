@@ -24,6 +24,7 @@ static NSString *const kAngle = @"DYKillerGlassMotion.angleTenths";
 static NSString *const kResponse = @"DYKillerGlassMotion.response";
 static NSString *const kIgnoreTouches = @"DYKillerGlassMotion.ignoreTouches";
 static NSString *const kAllowLowPower = @"DYKillerGlassMotion.allowLowPower";
+static const NSInteger kDefaultOffset = 7, kDefaultAngle = 12, kDefaultResponse = 14;
 
 static NSArray<NSString *> *DKPoseNames(void) {
     return @[@"顶部导航栏", @"底部导航栏", @"拍摄圆键", @"右侧互动控件", @"作者头像",
@@ -49,6 +50,7 @@ static NSArray<DKSettingsValue *> *DKPoseValues(void) {
 
 @interface DKGlassMotion : NSObject
 @property(nonatomic, weak) UIViewController *leaf, *hud;
+@property(nonatomic, weak) UIView *dock, *camera;
 @property(nonatomic, strong) CMMotionManager *motion;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic, strong) NSHashTable<UIView *> *targets;
@@ -76,6 +78,7 @@ static DKGlassMotion *gMotion;
     _link = nil;
     for (UIView *view in _targets) DKAdjustSetPose(view, CGAffineTransformIdentity);
     [_targets removeAllObjects];
+    _dock = _camera = nil;
     _position = _target = (DKPose){0, 0};
     _previous = 0;
     _calibrated = _frozen = NO;
@@ -124,8 +127,10 @@ static BOOL DKPoseHasAvatar(UIView *row) {
     UIView *top = DKInstagramTopBarContainerCurrent();
     [self addView:top.window == window ? top : DKTopBarGlassForWindow(window) group:0];
     UIView *dock = DKInstagramDockViewCurrent();
-    [self addView:dock.window == window ? dock : DKGlassBarHostCurrent() group:1];
-    [self addView:DKGlassPlusKeyCurrent() group:2];
+    _dock = dock.window == window ? dock : DKGlassBarHostCurrent();
+    _camera = DKGlassPlusKeyCurrent();
+    [self addView:_dock group:1];
+    [self addView:_camera group:2];
     UIView *right = DKFilterObject(_hud, @selector(rightContainerView));
     UIView *left = DKFilterObject(_hud, @selector(leftContainerView));
     for (UIView *v in right.subviews) [self addView:v group:DKPoseHasAvatar(v) ? 4 : 3];
@@ -138,26 +143,41 @@ static BOOL DKPoseHasAvatar(UIView *row) {
     for (UIView *v in previous) if (![_targets containsObject:v]) DKAdjustSetPose(v, CGAffineTransformIdentity);
 }
 
+static CGAffineTransform DKPoseTransform(DKPose pose, double offset, double angle) {
+    CGAffineTransform t = CGAffineTransformMakeRotation(angle * pose.x);
+    t = CGAffineTransformScale(t, cos(angle * pose.x), cos(angle * pose.y));
+    t.tx = pose.x * offset;
+    t.ty = pose.y * offset;
+    return t;
+}
+
 - (void)tick:(CADisplayLink *)link {
     double dt = _previous > 0 ? link.timestamp - _previous : link.targetTimestamp - link.timestamp;
     _previous = link.timestamp;
     _position = DKPoseStep(_position, _target, dt, _response);
-    // Orthographic projection of a small tilt, plus a bounded in-plane roll.
-    CGAffineTransform t = CGAffineTransformMakeRotation(_angle * _position.x);
-    t = CGAffineTransformScale(t, cos(_angle * _position.x), cos(_angle * _position.y));
-    t.tx = _position.x * _offset;
-    t.ty = _position.y * _offset;
+    CGAffineTransform t = DKPoseTransform(_position, _offset, _angle);
+    CGAffineTransform dockPose = DKPoseTransform(DKPoseDock(_position), _offset, _angle);
+    UIView *dock = _dock, *camera = _camera;
+    UIWindow *window = _hud.viewIfLoaded.window;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *v in _targets) {
-        if (v.window == _hud.viewIfLoaded.window && !v.hidden && v.alpha > 0.01)
-            DKAdjustSetPose(v, t);
+        if (v.window == window && !v.hidden && v.alpha > 0.01)
+            DKAdjustSetPose(v, v == dock || v == camera ? dockPose : t);
     }
     [CATransaction commit];
     if (_position.x == _target.x && _position.y == _target.y) {
         link.paused = YES;
         _previous = 0;
     }
+}
+
+static CMAcceleration DKPoseOrient(CMAcceleration gravity, UIInterfaceOrientation orientation) {
+    double x = gravity.x, y = gravity.y;
+    if (orientation == UIInterfaceOrientationLandscapeLeft) { gravity.x = y; gravity.y = -x; }
+    else if (orientation == UIInterfaceOrientationLandscapeRight) { gravity.x = -y; gravity.y = x; }
+    else if (orientation == UIInterfaceOrientationPortraitUpsideDown) { gravity.x = -x; gravity.y = -y; }
+    return gravity;
 }
 
 - (void)sample:(CMDeviceMotion *)motion {
@@ -171,10 +191,11 @@ static BOOL DKPoseHasAvatar(UIView *row) {
         [self stop:@"视频已不可见"];
         return;
     }
+    CMAcceleration gravity = DKPoseOrient(motion.gravity, orientation);
     if (!_calibrated || _orientation != orientation) {
         if (_calibrated) [self collect];
         _orientation = orientation;
-        _neutral = motion.gravity;
+        _neutral = gravity;
         _calibrated = YES;
         _target = (DKPose){0, 0};
         if (_link) _link.paused = NO;
@@ -182,11 +203,8 @@ static BOOL DKPoseHasAvatar(UIView *row) {
     }
     if (_frozen) return;
     // Gravity projected into the interface plane, relative to the user's resting posture.
-    double x = motion.gravity.x - _neutral.x;
-    double y = _neutral.y - motion.gravity.y;
-    if (orientation == UIInterfaceOrientationLandscapeLeft) { double tmp = x; x = -y; y = tmp; }
-    else if (orientation == UIInterfaceOrientationLandscapeRight) { double tmp = x; x = y; y = -tmp; }
-    else if (orientation == UIInterfaceOrientationPortraitUpsideDown) { x = -x; y = -y; }
+    double x = gravity.x - _neutral.x;
+    double y = DKPosePitch(_neutral.y, _neutral.z, gravity.y, gravity.z);
     DKPose target = DKPoseTarget(x, y, _gain);
     if (hypot(target.x - _target.x, target.y - _target.y) < 0.008 && _link) return;
     _target = target;
@@ -223,7 +241,8 @@ static BOOL DKPoseHasAvatar(UIView *row) {
         if (error || !data) { [live stop:@"系统停止提供姿态"]; return; }
         [live sample:data];
     }];
-    DKDiagnosticRecordVideoEvent(@"glass_motion_start", nil, @{@"targets":@(_targets.count), @"playing":@(_playing)});
+    DKDiagnosticRecordVideoEvent(@"glass_motion_start", nil, @{@"targets":@(_targets.count), @"playing":@(_playing),
+        @"dock":(_dock && [_targets containsObject:_dock]) ? NSStringFromClass(_dock.class) : @"none"});
 }
 @end
 
@@ -238,10 +257,10 @@ void DKGlassMotionReload(void) {
     [gMotion stop:@"配置变化"];
     gMotion.enabled = [prefs boolForKey:kEnabled];
     gMotion.pausesForTouch = ![prefs boolForKey:kIgnoreTouches];
-    gMotion.gain = DKPoseRead(kSensitivity, 90, 20, 200) / 30.0;
-    gMotion.offset = DKPoseRead(kOffset, 4, 0, 10);
-    gMotion.angle = DKPoseRead(kAngle, 6, 0, 20) * M_PI / 1800.0;
-    gMotion.response = DKPoseRead(kResponse, 10, 3, 24);
+    gMotion.gain = DKPoseRead(kSensitivity, 90, 20, 200) / 18.0;
+    gMotion.offset = DKPoseRead(kOffset, kDefaultOffset, 0, 10);
+    gMotion.angle = DKPoseRead(kAngle, kDefaultAngle, 0, 20) * M_PI / 1800.0;
+    gMotion.response = DKPoseRead(kResponse, kDefaultResponse, 3, 24);
     [gMotion reconcile];
 }
 
@@ -269,6 +288,13 @@ void DKGlassMotionPageHidden(UIViewController *leaf) {
     gMotion.touching = NO;
 }
 
+void DKGlassMotionDockChanged(void) {
+    if (!gMotion.enabled || !gMotion.hud.viewIfLoaded.window) return;
+    if (!gMotion.motion.deviceMotionActive) { [gMotion reconcile]; return; }
+    [gMotion collect];
+    if (!gMotion.frozen) gMotion.link.paused = NO;
+}
+
 void DKGlassMotionTouch(UIWindow *window, BOOL down) {
     if (!gMotion.enabled || window != gMotion.hud.viewIfLoaded.window || !gMotion.pausesForTouch) return;
     gMotion.touching = down;
@@ -293,7 +319,7 @@ static void DKPoseSettings(UIViewController *vc) {
         [controls addObject:DKSettingsOnChange(DKMakeInvertedSwitch(DKPoseExcluded(i), title, nil), apply)];
     }];
     DKSettingsPushNotedSections(vc, @"液态玻璃重力感应",
-        @"使用设备姿态轻微移动播放页控件，视频画面保持固定。系统开启减少动态效果时停用。其他玻璃控件包括播放、静音和全屏入口。",
+        @"左右倾斜或前后转动手机，播放页控件随之移动，视频画面保持固定。系统开启减少动态效果时停用。其他玻璃控件包括播放、静音和全屏入口。",
         @[DKSettingsMakeSection(@"感应", nil, @[
             DKSettingsOnChange(DKMakeSwitch(kEnabled, @"液态玻璃重力感应", @"开启后以当前握持角度为基准。"), apply),
             DKSettingsOnChange(DKMakeChoice(kMode, @"生效模式", @[@"仅视频暂停时启用", @"播放及暂停时均启用"]), apply),
@@ -301,9 +327,9 @@ static void DKPoseSettings(UIViewController *vc) {
             DKSettingsOnChange(DKMakeInvertedSwitch(kAllowLowPower, @"低功耗模式自动停用", nil), apply)]),
           DKSettingsMakeSection(@"幅度与响应", nil, @[
             DKMakeUnitSlider(kSensitivity, @"感应灵敏度", nil, 20, 200, 90, @"%", slider),
-            DKMakeUnitSlider(kOffset, @"最大偏移幅度", nil, 0, 10, 4, @" pt", slider),
-            DKMakeUnitSlider(kAngle, @"最大倾斜幅度", @"每格 0.1 度", 0, 20, 6, @" ×0.1°", slider),
-            DKMakeUnitSlider(kResponse, @"回弹速度", @"数值越高，响应越快。", 3, 24, 10, @"", slider)]),
+            DKMakeUnitSlider(kOffset, @"最大偏移幅度", nil, 0, 10, kDefaultOffset, @" pt", slider),
+            DKMakeUnitSlider(kAngle, @"最大倾斜幅度", @"每格 0.1 度", 0, 20, kDefaultAngle, @" ×0.1°", slider),
+            DKMakeUnitSlider(kResponse, @"回弹速度", @"数值越高，响应越快。", 3, 24, kDefaultResponse, @"", slider)]),
           DKSettingsMakeSection(@"参与控件", nil, controls)]);
 }
 

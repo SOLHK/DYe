@@ -185,6 +185,8 @@ double DKPBParseSpeed(NSString * _Nullable text);
 double DKPBParseTime(NSString * _Nullable text);
 BOOL DKPBBlocksPaging(NSString * _Nullable workID);
 void DKPBUserPlay(UIViewController * _Nullable page);
+BOOL DKPBReturnHeldOnPage(UIViewController * _Nullable page);
+void DKPBWillDisplayWork(UIViewController *page);
 void DKPBResetSegments(void);
 void DKPBRefreshOptions(void);
 NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void);

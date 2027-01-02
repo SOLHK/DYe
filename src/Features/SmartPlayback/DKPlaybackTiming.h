@@ -33,9 +33,18 @@ static inline bool DKRateMatches(double measured, double requested) {
     return isfinite(measured) && requested > 0 && fabs(measured - requested) <= fmax(0.025, requested * 0.045);
 }
 
+// Correct a proportional slowdown only when the engine and the media clock agree.
+// A stall or a hard cap (e.g. 10x -> 1.7x) is not a calibration measurement.
+static inline double DKRateEngineInput(double requested, double configured, double real, double measured) {
+    if (requested <= 1 || requested >= 10 || !DKRateMatches(configured, requested) ||
+        !(real >= requested / 1.2 && real < requested) || !(fabs(measured - real) <= real * 0.05) ||
+        DKRateMatches(measured, requested)) return requested;
+    return fmin(10, requested * requested / real);
+}
+
 typedef struct {
     double a, b, issuedAt, interval, previousWall;
-    bool pending;
+    bool pending, starting;
 } DKSegmentClock;
 
 typedef enum { DKSegmentWait, DKSegmentJump, DKSegmentLanded, DKSegmentTooShort, DKSegmentFailed } DKSegmentStep;
@@ -52,7 +61,7 @@ static inline DKSegmentStep DKSegmentAdvance(DKSegmentClock *c, double wall, dou
     }
     if (c->pending) {
         if (position >= c->a - 0.05 && position < c->b && position <= c->a + fmax(0.25, rate * (wall - c->issuedAt + 0.06))) {
-            c->pending = false;
+            c->starting = c->pending = false;
             c->previousWall = wall;
             return DKSegmentLanded;
         }
@@ -63,7 +72,7 @@ static inline DKSegmentStep DKSegmentAdvance(DKSegmentClock *c, double wall, dou
         c->interval = c->interval > 0 ? 0.8 * c->interval + 0.2 * delta : delta;
     c->previousWall = wall;
     if (c->b - c->a < rate * fmax(0.18, 2.2 * c->interval)) return DKSegmentTooShort;
-    if (position >= c->b || position < c->a - 0.05) {
+    if (c->starting || position >= c->b || position < c->a - 0.05) {
         c->pending = true;
         c->issuedAt = wall;
         return DKSegmentJump;

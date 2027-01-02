@@ -55,6 +55,8 @@ void DKAdjustTransform(UIView *view, CGAffineTransform delta);
 
 /// 姿态独立于宿主、外观和 Dock。传单位矩阵仅清除姿态。
 void DKAdjustSetPose(UIView *view, CGAffineTransform pose);
+/// 底栏布局、收放重新计算基础矩阵时，若已叠加重力姿态则一并提交并返回 YES。
+BOOL DKAdjustApplyPosedGeometry(UIView *view, CGAffineTransform base);
 /// 在原生与外观 transform 之后，沿父视图的 Y 轴平移。0 清除 Dock 位移。
 void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY);
 

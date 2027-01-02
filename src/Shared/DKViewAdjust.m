@@ -285,6 +285,13 @@ void DKAdjustSetPose(UIView *view, CGAffineTransform pose) {
         objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+BOOL DKAdjustApplyPosedGeometry(UIView *view, CGAffineTransform base) {
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state.hasPose) return NO;
+    DKAdjustApplyDockTransform(view, state, view.transform, base, state.translationY);
+    return YES;
+}
+
 void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
     if (!view || !isfinite(translationY)) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);

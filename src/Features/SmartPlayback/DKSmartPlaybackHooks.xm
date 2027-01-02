@@ -44,7 +44,25 @@ static char kDKLastResumedAwemeKey;
 
 #pragma mark - 真实播放器接口探测与调用（ABI 校验）
 
+// BDSimMediaPlayer forwards several selectors. Method lookup on the forwarding
+// object cannot see them, so read the actual controller for this binding.
+static id DKPBController(id decoder) {
+    if (DKFilterIsClass(decoder, @"BDSimMediaPlayer"))
+        return DKFilterObject(decoder, @selector(playerController));
+    return decoder;
+}
+
 static id DKPBEngine(id decoder) {
+    id controller = DKPBController(decoder);
+    if (controller != decoder) {
+        // Depending on the active route we get a proxy, or its backend directly.
+        id backend = DKFilterIsClass(controller, @"BDSimProxyPlayer") ? DKFilterObject(controller, @selector(player)) : controller;
+        id engine = DKFilterObject(backend, @selector(engine));
+        if (DKFilterIsClass(engine, @"UniAVEngine") && DKFilterMethod(object_getClass(engine), @selector(setSpeed:), "v", @[@"f"]))
+            return engine;
+        engine = DKFilterObject(backend, @selector(player));
+        if (DKFilterMethod(object_getClass(engine), @selector(setPlaybackSpeed:), "v", @[@"d"])) return engine;
+    }
     id engine = DKFilterObject(decoder, @selector(videoEngine));
     if (!engine) engine = DKFilterObject(decoder, @selector(player));
     return [engine respondsToSelector:@selector(setPlaybackSpeed:)] ? engine : nil;
@@ -117,22 +135,30 @@ static double DKPBReadRate(id object, SEL selector) {
 static double DKPBReadPlayerRate(AWEPlayVideoViewController *vc, id target) {
     double rate = DKPBReadRate(target, @selector(playbackRate));
     if (!(rate > 0)) rate = DKPBReadRate(target, @selector(playbackSpeed));
-    if (!(rate > 0)) rate = DKPBReadRate(DKFilterObject(vc, @selector(playerController)), @selector(playbackRate));
+    if (!(rate > 0) && DKFilterIsClass(target, @"UniAVEngine")) rate = DKPBReadRate(target, @selector(speed));
+    if (!(rate > 0)) rate = DKPBReadRate(DKPBController(DKFilterObject(vc, @selector(playerController))), @selector(playbackRate));
     if (!(rate > 0)) rate = DKPBReadRate(vc, @selector(getCurrentPlaybackRate));
     if (!(rate > 0)) rate = DKPBReadRate(vc.parentViewController, @selector(playbackRate));
     return isfinite(rate) && rate > 0 ? rate : NAN;
 }
 
+static double DKPBRealRate(DKPlaybackSession *s) {
+    double real = DKPBReadRate(DKPBController(s.decoder), @selector(realPlaybackRate));
+    if (!(real > 0)) real = DKPBReadRate(s.engineTarget, @selector(realPlaybackSpeed));
+    return real;
+}
+
 double DKPBCurrentRate(DKPlaybackSession *s) {
     if (!s) return NAN;
     if (s.confirmed > 0) return s.confirmed;
-    double real = DKPBReadRate(s.engineTarget, @selector(realPlaybackSpeed));
+    double real = DKPBRealRate(s);
     if (!(real > 0)) real = s.reported;
     return real > 0 ? real : DKPBReadPlayerRate(s.leaf, s.decoder);
 }
 
 double DKPBPosition(DKPlaybackSession *s) {
     double t = DKPBReadRate(s.decoder, @selector(currentPlaybackTime));
+    if (!isfinite(t)) t = DKPBReadRate(DKPBController(s.decoder), @selector(currPlaybackTime));
     if (!isfinite(t)) t = DKPBReadRate(s.leaf, @selector(currentPlaybackTime));
     return t >= 0 && isfinite(t) ? t : NAN;
 }
@@ -169,6 +195,7 @@ static void DKPBReleaseSpeed(AWEPlayVideoViewController *vc) {
     if (selected && selected != vc
         && state.decoder == DKFilterObject(selected, NSSelectorFromString(@"playerController"))) return;
     if (state.decoder == DKFilterObject(vc, NSSelectorFromString(@"playerController"))
+        && (!state.engineTried || target == DKPBEngine(state.decoder))
         && [state.workID isEqual:DKVideoQualityAwemeID(DKFilterObject(vc, @selector(model)))]
         && isfinite(state.beforeWrite)
         && (fabs(DKPBReadPlayerRate(vc, target) - state.lastWrite) < 0.005
@@ -183,6 +210,7 @@ static void DKPBReleaseSpeed(AWEPlayVideoViewController *vc) {
 }
 
 static void DKPBResetMeter(DKPlaybackSession *s, double rate) {
+    if (!s.engineTried || rate != s.requested) s.engineInput = 0;
     s.requested = rate;
     s.reported = s.measured = s.accepted = NAN;
     s.confirmed = 0;
@@ -204,19 +232,21 @@ static BOOL DKPBWriteSelectedRate(AWEPlayVideoViewController *vc, DKPlaybackSess
     }
     DKPBResetMeter(state, rate);
     state.engineTarget = DKPBEngine(state.decoder);
+    if (!state.engineTarget) state.engineTried = NO;
+    double input = state.engineTried && state.engineInput > 0 ? state.engineInput : rate;
     NSArray *targets = state.engineTried && state.engineTarget ? @[state.engineTarget] :
         (state.decoderTried && state.decoder ? @[state.decoder] : DKPBPlayerTargets(vc));
     for (id target in targets) {
         NSString *used = nil;
         state.writing = YES;
-        BOOL written = DKPBWriteRate(vc, target, rate, &used);
+        BOOL written = DKPBWriteRate(vc, target, input, &used);
         state.writing = NO;
         if (!written) continue;
         if (!state.writtenTarget && !isfinite(state.beforeWrite))
             state.beforeWrite = state.pressing ? state.beforePress : previous;
         if (state.writtenTarget != target && objc_getAssociatedObject(state.writtenTarget, &kDKPBTargetOwner) == state)
             objc_setAssociatedObject(state.writtenTarget, &kDKPBTargetOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        state.lastWrite = rate;
+        state.lastWrite = input;
         state.writtenTarget = target;
         state.matched = used;
         state.accepted = DKPBReadPlayerRate(vc, target);
@@ -225,7 +255,7 @@ static BOOL DKPBWriteSelectedRate(AWEPlayVideoViewController *vc, DKPlaybackSess
         gDKLastWritePlayer = vc;
         gDKLastWriteDecoder = state.decoder;
         gDKLastWriteWork = state.workID;
-        gDKLastSpeedWrite = rate;
+        gDKLastSpeedWrite = input;
         gDKLastSpeedReason = reason;
         [state report:@"rate_request"];
         DKPBWake(state);
@@ -239,9 +269,18 @@ static BOOL DKPBWriteSelectedRate(AWEPlayVideoViewController *vc, DKPlaybackSess
 }
 
 static BOOL DKPBProbeSeekOnTargets(AWEPlayVideoViewController *vc, id *targetOut, SEL *selOut, BOOL *hasCompletionOut, BOOL *isFloatOut) {
+    // Use the host's playback controller when available so its HUD and media
+    // timeline receive the same seek. Avoid resolving engines on preload.
+    if (DKFilterMethod(object_getClass(vc), @selector(setPlayerSeekTime:completion:), "v", @[@"d", @"@?"])) {
+        *targetOut = vc;
+        *selOut = @selector(setPlayerSeekTime:completion:);
+        *hasCompletionOut = YES;
+        *isFloatOut = NO;
+        return YES;
+    }
     for (id target in DKPBPlayerTargets(vc)) {
         Class cls = object_getClass(target);
-        SEL seekComp = NSSelectorFromString(@"seekToTime:completion:");
+        SEL seekComp = @selector(seekToTime:completion:);
         if (DKFilterMethod(cls, seekComp, "v", @[@"d", @"@?"])) {
             if (targetOut) *targetOut = target;
             if (selOut) *selOut = seekComp;
@@ -477,7 +516,7 @@ BOOL DKPBBlocksPaging(NSString *workID) {
 
 static void DKPBStopSegment(DKPlaybackSession *s, NSString *reason) {
     s.active = NO;
-    s->segment.pending = NO;
+    s->segment.starting = s->segment.pending = NO;
     s.generation++;
     s.failure = reason;
     [s refreshMarks];
@@ -492,28 +531,52 @@ static void DKPBAdvanceSegment(DKPlaybackSession *s, double position, double now
         DKPBStopSegment(s, @"无法核对媒体时间或倍率");
         return;
     }
+    BOOL starting = s->segment.starting;
     DKSegmentStep step = DKSegmentAdvance(&s->segment, now, position, rate, YES);
     if (step == DKSegmentTooShort || step == DKSegmentFailed) {
         DKPBStopSegment(s, step == DKSegmentTooShort ? @"当前倍速下区间太短，请延长区间或降低倍速" : @"播放器未回到起点");
     } else if (step == DKSegmentJump) {
         s->samples.count = 0;
-        s.returnRate = rate;
+        s.returnRate = s.engineTried && s.requested > 0 ? s.requested : rate;
         NSUInteger token = ++s.generation;
         __weak DKPlaybackSession *weak = s;
-        BOOL started = DKPBPerformSeek(s.leaf, s->segment.a, ^(BOOL finished) {
+        BOOL started = DKPBPerformSeek(s.leaf, s->segment.a, ^(__unused BOOL finished) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 DKPlaybackSession *live = weak;
                 if (!live.active || live.generation != token || live != DKPBCurrentSession(live.workID, NO)) return;
-                if (!finished && live->segment.pending) DKPBStopSegment(live, @"播放器拒绝了本次跳转");
-                else DKPBWake(live);
+                // Completion can precede the first frame at A. The media clock
+                // confirms landing or times out, including when no callback fires.
+                DKPBWake(live);
             });
         });
         if (!started) DKPBStopSegment(s, @"当前播放器不支持可靠跳转");
+        else if (starting) [s report:@"segment_start"];
     } else if (step == DKSegmentLanded) {
+        AWEDPlayerViewController_Merge *merge = (AWEDPlayerViewController_Merge *)s.leaf.parentViewController;
+        if (starting) [s report:@"segment_landed"];
+        if (!DKFilterBool(s.leaf, @selector(isPlaying)) && !merge.isPlaying) {
+            // An explicit start from a paused long-press menu must start playback.
+            // The regular loop never overrides a manual pause (checked by the clock).
+            if (starting && DKFilterMethod(object_getClass(merge), @selector(playWithAnimation), "v", @[]))
+                ((void (*)(id, SEL))objc_msgSend)(merge, @selector(playWithAnimation));
+            else [merge play];
+        }
         double actual = DKPBReadPlayerRate(s.leaf, s.decoder);
-        if (actual > 0 && fabs(actual - s.returnRate) >= 0.005)
+        if (actual > 0 && fabs(actual - s.returnRate) >= 0.005 && !(s.engineTried && DKRateMatches(actual, s.lastWrite)))
             DKPBWriteSelectedRate(s.leaf, s, s.returnRate, @"回跳恢复", YES);
     }
+}
+
+void DKPBStartSegment(DKPlaybackSession *s) {
+    if (!s || s != DKPBCurrentSession(s.workID, NO) || ![DKSmartPlaybackEngine shared].allowsSegments ||
+        gDKAudioInterrupted || gDKAppBackgrounded || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    DKPBUserPlay(s.leaf);
+    s->segment = (DKSegmentClock){.a = s->segment.a, .b = s->segment.b, .starting = true};
+    s.active = YES;
+    [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonUserCancelled resetConsecutiveSkips:NO];
+    [s refreshMarks];
+    DKPBAdvanceSegment(s, DKPBPosition(s), CACurrentMediaTime());
+    DKPBWake(s);
 }
 
 static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
@@ -533,26 +596,34 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
     }
     double elapsed = wall - s->samples.wall;
     BOOL ok = DKRateMatches(measured, s.requested);
-    if (!ok && elapsed < 1.1) return;
+    double reported = DKPBRealRate(s);
+    if (!(reported > 0) || (!DKRateMatches(measured, reported) && DKRateMatches(measured, s.reported)))
+        reported = s.reported;
+    if (!ok && elapsed < 1.1 && !DKRateMatches(measured, reported) && !(s.engineInput > s.requested && measured > s.requested)) return;
     s.measured = measured;
-    double reported = DKPBReadRate(s.engineTarget, @selector(realPlaybackSpeed));
     if (reported > 0) s.reported = reported;
     if (!ok) {
-        // A configured rate may stop at the wrapper. Try each deeper native setter at most once.
-        if (!s.decoderTried && !s.engineTried && s.writtenTarget == s.leaf && [s.decoder respondsToSelector:@selector(setPlaybackRate:)]) {
+        // On 41.7 the leaf and BDSimMediaPlayer write the same proxy. Go to
+        // the active engine directly and measure a fresh window after changing it.
+        s.engineTarget = DKPBEngine(s.decoder);
+        if (!s.engineTried && s.engineTarget && s.engineTarget != s.writtenTarget) {
+            s.engineTried = YES;
+            s.engineInput = DKRateEngineInput(s.requested, s.accepted, reported, measured);
+            [s report:@"rate_try_engine"];
+            if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"底层播放引擎", YES)) return;
+        } else if (s.engineTried && s.engineInput > s.requested) {
+            // Keep the adjustment only if the new window actually reaches the target.
+            s.engineInput = s.requested;
+            if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"撤销倍率补偿", YES)) return;
+        } else if (!s.decoderTried && !s.engineTried && s.writtenTarget == s.leaf && [s.decoder respondsToSelector:@selector(setPlaybackRate:)]) {
             s.decoderTried = YES;
             [s report:@"rate_try_decoder"];
             if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"播放器速率", YES)) return;
         }
-        if (!s.engineTried && s.engineTarget && s.engineTarget != s.writtenTarget) {
-            s.engineTried = YES;
-            [s report:@"rate_try_engine"];
-            if (DKPBWriteSelectedRate(s.leaf, s, s.requested, @"底层播放引擎", YES)) return;
-        }
         s.sampling = NO;
         s.measured = measured;
         s.confirmed = round(measured * 100) / 100;
-        s.failure = [NSString stringWithFormat:@"请求 %@x，稳定时间轴仅测得 %.2fx。播放器未达到目标，未确定硬件上限", DKPBRateText(s.requested), measured];
+        s.failure = [NSString stringWithFormat:@"目标 %@x，实测 %.2fx", DKPBRateText(s.requested), measured];
         [DKSmartPlaybackEngine shared].speedControlVerified = NO;
         [s report:@"rate_mismatch"];
         DKPBShowPrompt(s.leaf, @"倍率受限", s.failure);
@@ -569,7 +640,10 @@ static void DKPBMeasure(DKPlaybackSession *s, double media, double wall) {
         if (s.manual && !s.pressing && !s.locked && !s.active)
             DKPBShowPrompt(s.leaf, @"时间轴已核验", [NSString stringWithFormat:@"实测 %.2fx", measured]);
     }
-    if (elapsed >= (fabs(s.requested - 3) < 0.005 ? 5 : 2)) {
+    if (s.engineTried && s.engineInput > s.requested) {
+        s->samples.count = 0;
+        s.meterStart = wall;
+    } else if (elapsed >= (fabs(s.requested - 3) < 0.005 ? 5 : 2)) {
         s.sampling = NO;
         [s report:@"rate_window"];
     }
@@ -618,23 +692,25 @@ void DKPBWake(DKPlaybackSession *s) {
             return;
         }
         if (DKPBHeld(vc) || gDKAppBackgrounded || gDKAudioInterrupted ||
-            (!DKFilterBool(vc, @selector(isPlaying)) && !live->segment.pending)) {
+            (!live->segment.pending && !DKFilterBool(vc, @selector(isPlaying)) && !DKFilterBool(vc.parentViewController, @selector(isPlaying)))) {
             DKPBStopClock(live);
             return;
         }
         BOOL sliding = DKFilterBool(page, @selector(isSlidingPorgressSlider));
         if (sliding && !live.dragging) {
             live.generation++;
-            live->segment.pending = NO;
+            live->segment.starting = live->segment.pending = NO;
         }
         live.dragging = sliding;
-        if (sliding || DKFilterBool(live.decoder, @selector(isSeeking))
-            || DKFilterBool(live.decoder, @selector(isBuffering)) || DKFilterBool(vc.parentViewController, @selector(isPausedByUserClick))
-            || DKFilterBool(vc, @selector(isPausedVideoByHand))) {
+        BOOL paused = !live->segment.starting && (DKFilterBool(vc.parentViewController, @selector(isPausedByUserClick))
+            || DKFilterBool(vc, @selector(isPausedVideoByHand)));
+        if (sliding || paused || DKFilterBool(live.decoder, @selector(isBuffering)) ||
+            DKFilterBool(live.decoder, @selector(isSeeking)) || DKFilterBool(live.engineTarget, @selector(isSeeking))) {
             live->samples.count = 0;
             live->segment.previousWall = 0;
             live.meterStart = CACurrentMediaTime();
-            if (live->segment.pending) live->segment.issuedAt = CACurrentMediaTime();
+            if (live->segment.pending && !paused && CACurrentMediaTime() - live->segment.issuedAt > 2.5)
+                DKPBStopSegment(live, @"播放器未完成跳转");
             return;
         }
         double t = DKPBPosition(live), now = CACurrentMediaTime();
@@ -666,6 +742,7 @@ static void DKPBStatusChanged(AWEPlayVideoViewController *vc, BOOL playing) {
         });
         return;
     }
+    if (playing && DKPBHeld(vc)) { DKPBEnforceReturn(vc); return; }
     if (playing) { DKPBPageChanged(vc); DKGlassMotionPlaying(vc, YES); }
     else {
         DKPlaybackSession *s = objc_getAssociatedObject(vc, &kDKPBSpeedBinding);
@@ -754,7 +831,10 @@ void DKPBPressEnded(id owner, BOOL locked) {
     double restore = s.beforePress;
     s.beforePress = NAN;
     DKPBUpdateSpeedView(s.speedView);
-    if (restore > 0 && !DKPBHeld(s.leaf))
+    if (DKPBHeld(s.leaf)) {
+        s.sampling = NO;
+        s.confirmed = s.requested = s.engineInput = 0;
+    } else if (restore > 0)
         DKPBWriteSelectedRate(s.leaf, s, restore, @"松手或解锁恢复", YES);
 }
 
@@ -767,7 +847,8 @@ void DKPBLockChanged(id owner, BOOL locked) {
 
 static void DKPBObserveRate(DKPlaybackSession *s, double rate) {
     s.reported = rate;
-    if (s.writing || s->segment.pending || !s.requested || fabs(rate - s.requested) < 0.005) return;
+    if (s.writing || s->segment.pending || !s.requested || fabs(rate - s.requested) < 0.005 ||
+        (s.engineTried && (fabs(rate - s.lastWrite) < 0.005 || DKRateMatches(rate, s.requested)))) return;
     if ((s.pressing || s.locked) && !s.failure && s.corrections < 2) {
         // A native lock can write 2x again after the controller's end handler returns.
         double request = s.requested;

@@ -726,7 +726,8 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     if (visibleOnScreen && !comments) {
         // Pause notifications with an explicit value need no player traversal.
         if (!hasExplicitPause) targets = DKInsCollectPlayerTargets(interactionVC, hintPlayer);
-        isPaused = hasExplicitPause ? explicitPaused : DKInsReadUserPausedState(interactionVC, targets);
+        isPaused = DKPBReturnHeldOnPage(interactionVC) ||
+            (hasExplicitPause ? explicitPaused : DKInsReadUserPausedState(interactionVC, targets));
         objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @(isPaused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKTopBarPauseVisibilitySetPaused(isPaused, animated);
     }

@@ -9,6 +9,7 @@
 #import "DKPlaybackClean.h"
 #import "DKProgressOffset.h"
 #import "DKSmartClean.h"
+#import "DKSmartPlayback.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKVideoQualityRuntime.h"
@@ -62,6 +63,7 @@ static void DKFeedPageVisible(AWEPlayInteractionViewController *page) {
 %group DKFeedDidDisplay
 %hook AWEPlayInteractionViewController
 - (void)didDisplay {
+    DKPBWillDisplayWork(self);
     %orig;
     DKInsSyncAuthorOverlay(self, YES);
     DKInsSyncScrimForInteraction(self);

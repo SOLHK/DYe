@@ -53,6 +53,7 @@
 #import "DKUtils.h"
 #import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
+#import "DKGlassMotion.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -2262,7 +2263,7 @@ static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CG
         || !isfinite(center.x) || !isfinite(center.y)) return;
     CALayer *layer = view.layer;
     if (exact) {
-        if (!CGAffineTransformEqualToTransform(layer.affineTransform, transform)) {
+        if (!DKAdjustApplyPosedGeometry(view, transform) && !CGAffineTransformEqualToTransform(layer.affineTransform, transform)) {
             layer.affineTransform = transform;
         }
         if (!CGPointEqualToPoint(layer.position, center)) {
@@ -2274,7 +2275,7 @@ static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CG
     CGAffineTransform combined = CGAffineTransformMake(transform.a, transform.b, transform.c, transform.d,
                                                        transform.tx + (center.x - pos.x),
                                                        transform.ty + (center.y - pos.y));
-    if (!DKGlassTransformNear(layer.affineTransform, combined)) {
+    if (!DKAdjustApplyPosedGeometry(view, combined) && !DKGlassTransformNear(layer.affineTransform, combined)) {
         layer.affineTransform = combined;
     }
 }
@@ -2964,7 +2965,10 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 DKGlassSetViewGeometry(host, CGAffineTransformMakeScale(capsuleScaleX, capsuleScaleY), center, YES);
                 DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScaleY);
                 DKGlassPadElementsLayout(douyinBar, groupFrame);
-                if (available && !CGRectEqualToRect(gPlusKey.frame, keyFrame)) gPlusKey.frame = keyFrame;
+                if (available && !CGRectEqualToRect(DKAdjustLayoutFrame(gPlusKey), keyFrame)) {
+                    gPlusKey.bounds = (CGRect){CGPointZero, keyFrame.size};
+                    gPlusKey.center = CGPointMake(CGRectGetMidX(keyFrame), CGRectGetMidY(keyFrame));
+                }
                 DKGlassPublishDockTop(YES);
             }
             if (!available) return;
@@ -3220,6 +3224,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFeedCameraFrame = CGRectZero;
     gPlatter = nil;
     gPlusKey = nil;
+    DKGlassMotionDockChanged();
     gPlusIcon = nil;
     gPlusAccent = nil;
     gPlusStyleApplied = DKPlusStyleDefault;
@@ -3674,7 +3679,8 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     // 作为子视图挂在抖音底栏内：显隐/透明度/位置全部随父视图继承。
     gFeedMotionDeferredUpdate = NO;
     UIView *host = DKGlassHostView();
-    if (host.superview != douyinBar) [douyinBar addSubview:host];
+    BOOL attached = host.superview != douyinBar;
+    if (attached) [douyinBar addSubview:host];
     if (gPlusKey.superview != douyinBar) [douyinBar addSubview:gPlusKey];
     // 只在没有原生业务覆盖层时置顶；原生接管底栏时两块玻璃一起让位。
     DKTabBarNativeCoverOrder(douyinBar, host, gPlusKey);
@@ -3687,6 +3693,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     BOOL hadValidCapsuleBeforeLayout = !CGRectIsEmpty(gCapsuleFrame);
     DKGlassSyncNativeCover(douyinBar);
     DKGlassLayoutGlass(douyinBar, DKGlassReferenceCount(buttons));
+    if (attached) DKGlassMotionDockChanged();
     if (replacingMode && !DKTabBarCollapseUsesFeedMotion(side)) DKProgressOffsetRefreshDock();
     if ((!hadValidCapsuleBeforeLayout || !previousBar) && !CGRectIsEmpty(gCapsuleFrame)) {
         DKProgressOffsetRequestDockResync();
@@ -4050,11 +4057,12 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
                                pivot.y + (CGFloat)pose.liftY + (gFeedHostAtRest.y - pivot.y) * (CGFloat)pose.scaleY);
     if (isfinite(barSx) && isfinite(barSy) && isfinite(barC.x) && isfinite(barC.y)
         && isfinite(barPos.x) && isfinite(barPos.y)) {
-        CATransform3D nextBarT = CATransform3DMakeAffineTransform(
-            CGAffineTransformMake(barSx, 0.0, 0.0, barSy, barC.x - barPos.x, barC.y - barPos.y));
+        CGAffineTransform base = CGAffineTransformMake(barSx, 0, 0, barSy, barC.x - barPos.x, barC.y - barPos.y);
+        CATransform3D nextBarT = CATransform3DMakeAffineTransform(base);
         CATransform3D curBarT = barLayer.transform;
-        if (fabs(curBarT.m11 - nextBarT.m11) > 1e-4 || fabs(curBarT.m22 - nextBarT.m22) > 1e-4
-            || fabs(curBarT.m41 - nextBarT.m41) > 0.008 || fabs(curBarT.m42 - nextBarT.m42) > 0.008) {
+        if (!DKAdjustApplyPosedGeometry(gBar, base) &&
+            (fabs(curBarT.m11 - nextBarT.m11) > 1e-4 || fabs(curBarT.m22 - nextBarT.m22) > 1e-4
+            || fabs(curBarT.m41 - nextBarT.m41) > 0.008 || fabs(curBarT.m42 - nextBarT.m42) > 0.008)) {
             barLayer.transform = nextBarT;
         }
     }
@@ -4071,7 +4079,8 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         if (!DKGlassPointNear(gPlusKey.center, plusRest)) gPlusKey.center = plusRest;
         CGAffineTransform cameraTransform = CGAffineTransformMake(pose.cameraScale, 0, 0, pose.cameraScale,
                                                                    x + pose.cameraX - plusRest.x, pose.liftY);
-        if (!DKGlassTransformNear(gPlusKey.transform, cameraTransform)) gPlusKey.transform = cameraTransform;
+        if (!DKAdjustApplyPosedGeometry(gPlusKey, cameraTransform) &&
+            !DKGlassTransformNear(gPlusKey.transform, cameraTransform)) gPlusKey.transform = cameraTransform;
     }
 
     CATransform3D capT = CATransform3DMakeScale((CGFloat)pose.captionScale, (CGFloat)pose.captionScale, 1.0);

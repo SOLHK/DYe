@@ -75,6 +75,13 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
     fields[@"accepted_readback"] = DKPBNumber(_accepted);
     fields[@"reported"] = DKPBNumber(_reported);
     fields[@"measured"] = DKPBNumber(_measured);
+    if (_engineTried) fields[@"engine_input"] = DKPBNumber(_engineInput);
+    if ([event hasPrefix:@"segment_"] && isfinite(segment.a) && isfinite(segment.b)) {
+        fields[@"a"] = @(segment.a);
+        fields[@"b"] = @(segment.b);
+        double position = DKPBPosition(self);
+        if (isfinite(position)) fields[@"position"] = @(position);
+    }
     if (samples.count >= 4) {
         fields[@"wall_seconds"] = @(samples.lastWall - samples.wall);
         fields[@"media_seconds"] = @(samples.lastMedia - samples.media);
@@ -84,7 +91,7 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
 
 - (void)cancelLoop {
     _active = NO;
-    segment.pending = NO;
+    segment.starting = segment.pending = NO;
     _generation++;
     [self refreshMarks];
     [self report:@"segment_cancel"];
@@ -215,14 +222,7 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
         [menu addAction:[UIAlertAction actionWithTitle:@"取消循环" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [weakSession cancelLoop]; }]];
     } else if (DKSegmentValid(segment.a, segment.b, _duration)) {
         [menu addAction:[UIAlertAction actionWithTitle:@"开启片段循环" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            DKPlaybackSession *s = weakSession;
-            if (!s || DKPBCurrentSession(s.workID, NO) != s || ![DKSmartPlaybackEngine shared].allowsSegments) return;
-            s.active = YES;
-            s->segment.previousWall = 0;
-            [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonUserCancelled resetConsecutiveSkips:NO];
-            [s refreshMarks];
-            [s report:@"segment_start"];
-            DKPBWake(s);
+            DKPBStartSegment(weakSession);
         }]];
     }
     [menu addAction:[UIAlertAction actionWithTitle:@"清除本条记录" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { [weakSession clearSegment]; }]];

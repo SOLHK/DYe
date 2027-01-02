@@ -2874,6 +2874,19 @@ static void runTests(UIViewController *host) {
     expect(near(motionButton.transform.tx, 8) && near(motionButton.transform.ty, 3), @"Dock release retains posture");
     DKAdjustSetPose(motionButton, CGAffineTransformIdentity);
     expect(CGAffineTransformEqualToTransform(motionButton.transform,motionBase), @"motion teardown restores host transform");
+    CGRect originalFrame = DKAdjustLayoutFrame(motionButton);
+    DKAdjustSetPose(motionButton, gravityPose);
+    CGAffineTransform compact = CGAffineTransformMake(0.78, 0, 0, 0.88, -22, -6);
+    for (NSInteger frame = 0; frame < 20; frame++) {
+        DKAdjustApplyPosedGeometry(motionButton, compact);
+        DKAdjustSetPose(motionButton, gravityPose);
+    }
+    expect(CGRectEqualToRect(DKAdjustLayoutFrame(motionButton), originalFrame) &&
+           near(motionButton.transform.tx, -14) && near(motionButton.transform.ty, -3),
+           @"repeated compact Dock layouts retain tilt without accumulating translation");
+    DKAdjustSetPose(motionButton, CGAffineTransformIdentity);
+    expect(CGAffineTransformEqualToTransform(motionButton.transform, compact) &&
+           !DKAdjustApplyPosedGeometry(motionButton, motionBase), @"teardown restores the latest dynamic Dock geometry");
     runSearchPlaybackGeometryTests();
     runPadSearchGlassTests(host);
     runVideoAIEntranceTests(host);

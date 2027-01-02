@@ -8,6 +8,7 @@ void DKGlassMotionPage(UIViewController *leaf, UIViewController *hud, BOOL playi
 void DKGlassMotionPageHidden(UIViewController *leaf);
 void DKGlassMotionPlaying(UIViewController *leaf, BOOL playing);
 void DKGlassMotionTouch(UIWindow *window, BOOL down);
+void DKGlassMotionDockChanged(void);
 void DKGlassMotionReload(void);
 NSString *DKGlassMotionDiagnostics(void);
 #ifdef __cplusplus

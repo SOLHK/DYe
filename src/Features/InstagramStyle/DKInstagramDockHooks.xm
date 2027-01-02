@@ -33,6 +33,7 @@
 #import "DKUtils.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
+#import "DKGlassMotion.h"
 #import "DouyinHeaders.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -960,6 +961,7 @@ static void DKInsDockTeardown(void) {
         [gInsDockView clearTikTokSpringAnimations];
         [gInsDockView removeFromSuperview];
         gInsDockView = nil;
+        DKGlassMotionDockChanged();
     }
     DKInsDockRestoreSuppressedNativeViews();
 }
@@ -976,7 +978,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         return;
     }
 
-    if (gInsDockView && gInsDockView.superview == bar && CGRectEqualToRect(gInsDockView.frame, bar.bounds)
+    if (gInsDockView && gInsDockView.superview == bar && CGRectEqualToRect(DKAdjustLayoutFrame(gInsDockView), bar.bounds)
         && DKInstagramDockMotionBusy()) {
         // Existing views retain their suppression mask. didAddSubview and
         // appearance changes already suppress replacements synchronously.
@@ -1017,8 +1019,11 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     if (didAttachDockView) {
         [bar addSubview:gInsDockView];
     }
-    if (!CGRectEqualToRect(gInsDockView.frame, bar.bounds)) {
-        gInsDockView.frame = bar.bounds;
+    // The transformed frame includes the tilt and its translation. Never fit
+    // that bounding box back into the bar or UIKit cancels the motion.
+    if (!CGRectEqualToRect(DKAdjustLayoutFrame(gInsDockView), bar.bounds)) {
+        gInsDockView.bounds = (CGRect){CGPointZero, bar.bounds.size};
+        gInsDockView.center = CGPointMake(CGRectGetMidX(bar.bounds), CGRectGetMidY(bar.bounds));
     }
 
     DKInsDockSuppressNativeViewsInBar(bar);
@@ -1107,6 +1112,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
     }
     if ((didAttachDockView || maskChanged) && bar.window) {
+        if (didAttachDockView) DKGlassMotionDockChanged();
         DKProgressOffsetRequestDockResync();
     }
 }
