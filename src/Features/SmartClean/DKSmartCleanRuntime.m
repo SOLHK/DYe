@@ -1709,6 +1709,13 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
     UIView *root = page.viewIfLoaded;
     DKSmartCleanWindowContext *context = DKSmartCleanContext(root.window);
     if (!displaying && context.playback != page) return;
+    // Native visibility changes precede the landing of a custom glide. Keep the
+    // outgoing owner until the table settles, including a cancelled swipe.
+    if (context.playback && (!displaying || page != context.playback)) {
+        UIScrollView *table = DKSmartCleanTableForPage(page);
+        if (table && [objc_getAssociatedObject(table, &kDKSmartCleanFeedMoving) boolValue]
+            && DKSmartCleanTableForPage(context.playback) == table) return;
+    }
     DKSmartCleanScene previous = context.playbackScene;
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, displaying);
     if (displaying) {

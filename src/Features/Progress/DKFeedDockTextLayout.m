@@ -527,7 +527,8 @@ static uint64_t DKFeedDockComputeLaneGeometrySig(NSArray<UIView *> *views) {
 }
 
 static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *rows) {
-    // Resolve bottom-to-top in native row order. Within the same UIStackView lane,
+    // Plain subviews are in z-order, so give them equal indices and compare drawing positions.
+    // Within the same UIStackView lane,
     // preserve arrangedSubviews order strictly so a freshly expanded multi-line
     // caption never sorts below its own timestamp row before stack relayout finishes.
     [rows sortUsingComparator:^NSComparisonResult(DKFeedDockTextRow *a, DKFeedDockTextRow *b) {
@@ -619,8 +620,8 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             }
             if (needsStackLayout) [lane layoutIfNeeded];
         }
-        NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
-            ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
+        UIStackView *stack = [lane isKindOfClass:UIStackView.class] ? (UIStackView *)lane : nil;
+        NSArray<UIView *> *views = stack ? stack.arrangedSubviews : lane.subviews;
         NSUInteger activeViewCount = 0;
         for (UIView *view in views) {
             if (!DKFeedDockViewIsCollapsedRow(view)) activeViewCount++;
@@ -674,7 +675,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         }
         NSInteger orderIdx = 0;
         for (UIView *view in views) {
-            NSInteger currentOrder = orderIdx++;
+            NSInteger currentOrder = stack ? orderIdx++ : 0;
             if (DKFeedDockViewIsCollapsedRow(view)) continue;
             // A removed related-search row must not keep its old 40 pt
             // reservation when a preloaded cell becomes the current page.
@@ -759,11 +760,11 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         UIView *lane = lanes[laneIndex];
         if (!lane || lane.superview != root || lane.hidden
             || DKAdjustLayoutAlpha(lane) <= 0.01 || DKAdjustFadeFactor(lane) <= 0.01) continue;
-        NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
-            ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
+        UIStackView *stack = [lane isKindOfClass:UIStackView.class] ? (UIStackView *)lane : nil;
+        NSArray<UIView *> *views = stack ? stack.arrangedSubviews : lane.subviews;
         NSInteger orderIdx = 0;
         for (UIView *view in views) {
-            NSInteger currentOrder = orderIdx++;
+            NSInteger currentOrder = stack ? orderIdx++ : 0;
             if (DKFeedDockViewIsCollapsedRow(view) || DKAdjustLeafIsHeldHidden(view)) continue;
             if (view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01) continue;
             if (CGRectIsEmpty(view.bounds)) continue;

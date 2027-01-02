@@ -176,8 +176,8 @@ static void run(void) {
     DKPlaybackSession *s = DKPBCurrentSession(nil, NO);
     check(s.pressing && rate == 3 && !s.confirmed && ![hint.bottomTextView.text containsString:@"3 倍速"], @"setter alone is not proof");
     [leaf updatePlaybackRate:2];
-    waitFor(1.5, ^{
-        check(s.confirmed == 3 && [hint.bottomTextView.text isEqual:@"下滑松手锁定 3 倍速"], @"3x survives native overwrite and verified hint agrees");
+    waitFor(5.7, ^{
+        check(s.confirmed == 3 && DKRateMatches(s.measured, 3) && [hint.bottomTextView.text isEqual:@"下滑松手锁定 3 倍速"], @"3x survives native overwrite and verified hint agrees");
         [press handleLongPressFastSpeedEnd:CGPointZero];
         check(fabs(rate - 1.35) < 0.001, @"release restores actual pre-press rate");
         [prefs setInteger:1000 forKey:DKPBPressRateKey];
@@ -221,6 +221,7 @@ static void run(void) {
                     next.itemID = @"43";
                     [leaf setModel:next];
                     check(!s.timer && !DKPBBlocksPaging(@"42"), @"reuse cancels old timer and paging guard");
+                    check(DKPBCurrentSession(@"43", YES) != nil, @"new video independently eligible");
                     live = YES;
                     check(!DKPBCurrentSession(@"43", YES), @"live stream exempt");
                     [report appendString:fail ? @"FAILED\n" : @"PASSED\n"];

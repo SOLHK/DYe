@@ -444,9 +444,13 @@ DKPlaybackSession *DKPBCurrentSession(NSString *workID, BOOL create) {
         DKPBReleaseSpeed(vc);
         s = nil;
     }
+    if (!key.length || (workID && ![workID isEqual:key]) || !decoder) return nil;
+    // Live/photo metadata may arrive after setModel: on the very same object.
+    if (DKFilterIsLive(model) || DKAwemeIsPhotoPost(model) || DKFilterSpecialCard(model, NULL) || DKFilterIsArticle(model)) {
+        if (s) DKPBReleaseSpeed(vc);
+        return nil;
+    }
     if (!create || s) return s;
-    if (!key.length || (workID && ![workID isEqual:key]) || !decoder || DKFilterIsLive(model)
-        || DKAwemeIsPhotoPost(model) || DKFilterSpecialCard(model, NULL) || DKFilterIsArticle(model)) return nil;
     if (gDKLastSpeedPlayer != vc) DKPBReleaseSpeed(gDKLastSpeedPlayer);
     gDKLastSpeedPlayer = vc;
     s = [DKPlaybackSession new];
@@ -606,6 +610,11 @@ void DKPBWake(DKPlaybackSession *s) {
             || live != objc_getAssociatedObject(vc, &kDKPBSpeedBinding)) {
             DKPBStopClock(live);
             if (live == objc_getAssociatedObject(vc, &kDKPBSpeedBinding)) DKPBReleaseSpeed(vc);
+            return;
+        }
+        id model = DKFilterObject(vc, @selector(model));
+        if (DKFilterIsLive(model) || DKAwemeIsPhotoPost(model) || DKFilterSpecialCard(model, NULL) || DKFilterIsArticle(model)) {
+            DKPBReleaseSpeed(vc);
             return;
         }
         if (DKPBHeld(vc) || gDKAppBackgrounded || gDKAudioInterrupted ||
