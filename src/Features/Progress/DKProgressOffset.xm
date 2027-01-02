@@ -1169,7 +1169,11 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         }
     }
     if (!isfinite(dockTop)) {
-        if (root.window && !DKPlaybackOverlayIsPureControl(root) && DKProgressDockSpacingActive()
+        // A static glass bar without a real or fallback anchor must not retain
+        // the previous TikTok/SiriAI lift. Only the active moving bar can defer.
+        if (root.window && !DKPlaybackOverlayIsPureControl(root)
+            && ((DKGlassTabBarActive() && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide()))
+                || DKInstagramBottomDockActive())
             && CGRectGetWidth(root.window.bounds) < CGRectGetHeight(root.window.bounds)) {
             record.deferredDockSync = YES;
             DKProgressOffsetScheduleColdStartVerify();

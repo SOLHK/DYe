@@ -300,11 +300,18 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @end
 @implementation AWEAwemeModel
 @end
+extern void DKFixtureFeedScroll(UITableView *table, BOOL settled);
 static NSUInteger fixturePagingCallbacks;
 @implementation AWEFeedTableViewController
-- (void)scrollViewDidScroll:(UIScrollView *)table { fixturePagingCallbacks++; }
+- (void)scrollViewDidScroll:(UIScrollView *)table {
+    fixturePagingCallbacks++;
+    if (table == self.tableView) DKFixtureFeedScroll(self.tableView, NO);
+}
 - (void)scrollViewDidEndDragging:(UIScrollView *)table willDecelerate:(BOOL)decelerate {}
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)table { fixturePagingCallbacks++; }
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)table {
+    fixturePagingCallbacks++;
+    if (table == self.tableView) DKFixtureFeedScroll(self.tableView, YES);
+}
 - (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)table {}
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {}
 @end
@@ -442,8 +449,13 @@ id DKInsEffectiveModelForInteraction(UIViewController *page) {
 @implementation FixtureSmartModel
 @end
 
+static NSMutableArray<NSString *> *dockFailures;
 static void expect(BOOL condition, NSString *message) {
     checks++;
+    if (!condition && dockFailures) {
+        if (![dockFailures containsObject:message]) [dockFailures addObject:message];
+        return;
+    }
     if (!condition) @throw [NSException exceptionWithName:@"Regression" reason:message userInfo:nil];
 }
 static BOOL near(CGFloat a, CGFloat b) { return fabs(a - b) < 0.05; }
@@ -3093,12 +3105,17 @@ static void runTests(UIViewController *host) {
     [page willMoveToParentViewController:nil];
     [page.view removeFromSuperview];
     [page removeFromParentViewController];
+    // Keep the complete list of failed assertions across independent Dock fixtures.
+    dockFailures = [NSMutableArray array];
     runDynamicDockSpacingTests(host);
     runDynamicDockNoRelatedBarSpacingTests(host);
     runFeedCellHandoff(host);
     runPhotoRailBinding(host);
     runDynamicDockAntiJitterTests(host);
     runFeedPrewarmAndConservativeFallbackTests(host);
+    if (dockFailures.count) @throw [NSException exceptionWithName:@"Regression"
+        reason:[dockFailures componentsJoinedByString:@"\nFAIL "] userInfo:nil];
+    dockFailures = nil;
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>
