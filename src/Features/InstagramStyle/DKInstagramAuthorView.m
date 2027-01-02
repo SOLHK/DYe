@@ -83,7 +83,7 @@ BOOL DKInsImageIsSolidOrBlankPlaceholder(UIImage *image) {
         return NO;
     }
 
-    const int dim = 8;
+    enum { dim = 8 };
     uint8_t buf[dim * dim * 4];
     memset(buf, 0, sizeof(buf));
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
