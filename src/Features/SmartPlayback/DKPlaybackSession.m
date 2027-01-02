@@ -73,13 +73,38 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
 
 - (void)dealloc {
     DKPBSetExtendedRange(_extendedPlayer, NO);
+    if (_enabledController)
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(_enabledController, @selector(setPlayerChangePlaybackSpeedEnabled:), NO);
     [_timer invalidate];
     [_marks removeFromSuperview];
     [_cancel removeFromSuperview];
 }
 
+// Match the native speed menu on 417015. The proxy also changes the
+// prepare configuration, so modify only its active backend and remember
+// whether this session actually switched it on.
+- (void)enableRateSelectionOn:(id)controller {
+    SEL setter = @selector(setPlayerChangePlaybackSpeedEnabled:);
+    id previous = _enabledController;
+    if (previous && previous != controller) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(previous, setter, NO);
+        _enabledController = nil;
+    }
+    if (!controller) return;
+    SEL getter = DKFilterIsClass(controller, @"BDSimUniPlayer") ?
+        @selector(uniChangePlaybackSpeedEnabled) : @selector(changePlaybackSpeedEnabled);
+    Class cls = object_getClass(controller);
+    if (!DKFilterMethod(cls, getter, "B", @[]) || !DKFilterMethod(cls, setter, "v", @[@"B"]) ||
+        DKFilterBool(controller, getter)) return;
+    _enablingRate = YES;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(controller, setter, YES);
+    _enablingRate = NO;
+    if (DKFilterBool(controller, getter)) _enabledController = controller;
+}
+
 - (BOOL)prepareSpeedRange:(double)input {
-    id player = input > 3 ? DKFilterObject(_engineTarget, @selector(player)) : nil;
+    id player = input > 3 ? (DKFilterIsClass(_engineTarget, @"TTVideoEngineOwnPlayer")
+        ? _engineTarget : DKFilterObject(_engineTarget, @selector(player))) : nil;
     id previous = _extendedPlayer;
     if (previous && previous != player) {
         DKPBSetExtendedRange(previous, NO);
@@ -98,14 +123,28 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
 }
 
 - (void)report:(NSString *)event {
+    if (!DKDiagnosticRecorderIsEnabled()) return;
     NSMutableDictionary *fields = [@{@"long_press":@(_pressing), @"locked":@(_locked),
         @"selector":_matched ?: @"none", @"reason":_failure ?: @"", @"segment":@(_active)} mutableCopy];
     fields[@"requested"] = DKPBNumber(_requested);
+    fields[@"source"] = _rateSource;
+    fields[@"gesture"] = _gestureSource;
+    fields[@"native_selector"] = _nativeSource;
+    fields[@"native_request"] = DKPBNumber(_nativeRate);
+    fields[@"override_selector"] = _overrideSource;
+    fields[@"override_request"] = DKPBNumber(_overrideRate);
+    fields[@"kernel"] = _kernelName;
+    fields[@"tt_dasp_speed_flag"] = _dynamicSpeedFlag;
+    if (_enabledController) fields[@"enabled_rate_on"] = NSStringFromClass(object_getClass(_enabledController));
+    if (_pressRate > 0) fields[@"press_setting"] = @(_pressRate);
     fields[@"accepted_readback"] = DKPBNumber(_accepted);
     fields[@"reported"] = DKPBNumber(_reported);
+    fields[@"kernel_reported"] = DKPBNumber(_realSpeed);
+    fields[@"callback"] = _callbackSource;
     fields[@"measured"] = DKPBNumber(_measured);
     if (_engineTarget) fields[@"engine"] = NSStringFromClass(object_getClass(_engineTarget));
-    if (_extendedPlayer) fields[@"speed_range_extended"] = @YES;
+    if (_requested > 3 && [_engineTarget isKindOfClass:NSClassFromString(@"TTVideoEngine")])
+        fields[@"speed_range_extended"] = @(_extended);
     if (_engineTried) fields[@"engine_input"] = DKPBNumber(_engineInput);
     if ([event hasPrefix:@"segment_"] && isfinite(segment.a) && isfinite(segment.b)) {
         fields[@"a"] = @(segment.a);
@@ -113,7 +152,7 @@ static NSNumber *DKPBNumber(double value) { return isfinite(value) && value > 0 
         double position = DKPBPosition(self);
         if (isfinite(position)) fields[@"position"] = @(position);
     }
-    if (samples.count >= 4) {
+    if (samples.count >= 2) {
         fields[@"wall_seconds"] = @(samples.lastWall - samples.wall);
         fields[@"media_seconds"] = @(samples.lastMedia - samples.media);
     }

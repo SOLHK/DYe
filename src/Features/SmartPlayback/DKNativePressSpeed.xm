@@ -6,68 +6,85 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-// The host owns hit zones, drag thresholds, haptics and the decision to lock.
-%group DKPBCorePress
-%hook AWEDSpeedCoreContainer
-- (void)handleLongPressFastSpeedStart:(id)gesture {
-    DKPBPressBegan(self);
-    %orig;
-    DKPBPressApplied(self);
+// Native gesture routing and scoped rate priority follow DY778Playback.m
+// (JiJiang778, MIT, see THIRD_PARTY_NOTICES.md). Keep the host recognizer,
+// including its left/right activation zones and forwarding to the core.
+static void DKPBInstallGesture(Class cls, SEL sel) {
+    if (!DKFilterMethod(cls, sel, "v", @[@"@"])) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    IMP original = method_getImplementation(m);
+    IMP hook = imp_implementationWithBlock(^(id source, id gesture) {
+        DKPBHandleGesture(source, sel, gesture, original);
+    });
+    class_replaceMethod(cls, sel, hook, method_getTypeEncoding(m));
 }
-- (double)longPressFastSpeedValue { return DKPBPressValue(self, %orig); }
-- (void)handleLongPressFastSpeedEnd:(CGPoint)point {
-    %orig;
-    id lock = DKFilterObject(self, @selector(lockSpeedContainer));
-    DKPBPressEnded(self, DKFilterBool(lock, @selector(isLockSpeed)));
-}
-%end
-%end
 
-%group DKPBClassicPress
-%hook AWEPlayInteractionSpeedController
-- (void)handleLongPressFastSpeedStart:(CGPoint)point {
-    DKPBPressBegan(self);
-    %orig;
-    DKPBPressApplied(self);
+static void DKPBInstallPressCleanup(Class cls, SEL sel, BOOL hasData) {
+    if (!DKFilterMethod(cls, sel, "v", hasData ? @[@"@"] : @[])) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    IMP original = method_getImplementation(m);
+    IMP hook;
+    if (hasData) {
+        hook = imp_implementationWithBlock(^(id owner, id data) {
+            DKPBPressOwnerLeaving(owner, data);
+            ((void (*)(id, SEL, id))original)(owner, sel, data);
+        });
+    } else {
+        hook = imp_implementationWithBlock(^(id owner) {
+            DKPBPressOwnerLeaving(owner, nil);
+            ((void (*)(id, SEL))original)(owner, sel);
+        });
+    }
+    class_replaceMethod(cls, sel, hook, method_getTypeEncoding(m));
 }
-- (double)longPressFastSpeedValue { return DKPBPressValue(self, %orig); }
-- (void)handleLongPressFastSpeedEnd:(CGPoint)point {
-    %orig;
-    DKPBPressEnded(self, DKFilterBool(self, @selector(isLockSpeed)));
-}
-- (void)setIsLockSpeed:(BOOL)lock { %orig; DKPBLockChanged(self, lock); }
-%end
-%end
 
-%group DKPBPurePress
-%hook AFDPureModePageLongPressFastSpeedController
-- (void)handleLongPressFastSpeedStart:(CGPoint)point {
-    DKPBPressBegan(self);
-    %orig;
-    DKPBPressApplied(self);
+static void DKPBInstallValue(Class cls, SEL sel) {
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return;
+    IMP original = method_getImplementation(m);
+    IMP hook;
+    if (DKFilterMethod(cls, sel, "d", @[])) {
+        hook = imp_implementationWithBlock(^double(id owner) {
+            return DKPBPressValue(owner, sel, ((double (*)(id, SEL))original)(owner, sel));
+        });
+    } else if (DKFilterMethod(cls, sel, "f", @[])) {
+        hook = imp_implementationWithBlock(^float(id owner) {
+            return (float)DKPBPressValue(owner, sel, ((float (*)(id, SEL))original)(owner, sel));
+        });
+    } else return;
+    class_replaceMethod(cls, sel, hook, method_getTypeEncoding(m));
 }
-- (double)longPressFastSpeedValue { return DKPBPressValue(self, %orig); }
-- (void)handleLongPressFastSpeedEnd:(CGPoint)point {
-    %orig;
-    DKPBPressEnded(self, DKPBCurrentSession(nil, NO).locked);
-}
-%end
-%end
 
-%group DKPBLock
-%hook AWEDSpeedLockSpeedContainer
-- (void)setIsLockSpeed:(BOOL)lock { %orig; DKPBLockChanged(self, lock); }
-%end
-%end
+static void DKPBInstallLock(Class cls) {
+    SEL sel = @selector(setIsLockSpeed:);
+    if (!DKFilterMethod(cls, sel, "v", @[@"B"]) && !DKFilterMethod(cls, sel, "v", @[@"c"])) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    IMP original = method_getImplementation(m);
+    IMP hook = imp_implementationWithBlock(^(id owner, BOOL lock) {
+        ((void (*)(id, SEL, BOOL))original)(owner, sel, lock);
+        DKPBLockChanged(owner, lock);
+    });
+    class_replaceMethod(cls, sel, hook, method_getTypeEncoding(m));
+}
 
 %group DKPBLockID
 %hook AFDSpeedManager
 - (void)setIsLockedSpeedAwemeID:(id)key {
     id old = DKFilterObject(self, @selector(isLockedSpeedAwemeID));
     %orig;
+    if (!NSThread.isMainThread) return;
     DKPlaybackSession *s = DKPBCurrentSession(nil, NO);
-    if (s.pressOwner && ([s.workID isEqual:key] || [s.workID isEqual:old]))
+    if (s.speedManager == self && ([s.workID isEqual:key] || [s.workID isEqual:old]))
         DKPBLockChanged(s.pressOwner, [s.workID isEqual:key]);
+}
+%end
+%end
+
+%group DKPBPureExit
+%hook AFDPureModePageViewController
+- (void)viewWillDisappear:(BOOL)animated {
+    DKPBPressOwnerLeaving(self, nil);
+    %orig;
 }
 %end
 %end
@@ -189,8 +206,9 @@ void DKPBRefreshBadges(DKPlaybackSession *session) {
 %group DKPBNativeRateSelection
 %hook AWELongPressPanelSpeedViewModel
 - (void)speedControlModelClick:(double)rate {
+    // Release DYe priority before the native menu sends its first setter.
+    DKPBUserSelectedNativeRate(self, rate);
     %orig;
-    DKPBUserSelectedNativeRate(rate);
 }
 %end
 %end
@@ -206,12 +224,6 @@ void DKPBRefreshBadges(DKPlaybackSession *session) {
 %end
 %end
 
-static BOOL DKPBPressABI(Class cls, NSString *startType) {
-    return DKFilterMethod(cls, @selector(handleLongPressFastSpeedStart:), "v", @[startType])
-        && DKFilterMethod(cls, @selector(handleLongPressFastSpeedEnd:), "v", @[@"{CGPoint=dd}"])
-        && DKFilterMethod(cls, @selector(longPressFastSpeedValue), "d", @[]);
-}
-
 %ctor {
     Class segment = NSClassFromString(@"AWEModernLongPressPanelSpeedSegmentView");
     if ([segment isSubclassOfClass:UIView.class] && DKFilterMethod(segment, @selector(setDefaultSelectIndex:), "v", @[@"q"])) {
@@ -222,12 +234,33 @@ static BOOL DKPBPressABI(Class cls, NSString *startType) {
     }
     Class classic = NSClassFromString(@"AWEPlayInteractionSpeedController");
     Class fast = NSClassFromString(@"AFDFastSpeedView");
-    if (DKPBPressABI(NSClassFromString(@"AWEDSpeedCoreContainer"), @"@")) { %init(DKPBCorePress); }
-    if (DKPBPressABI(classic, @"{CGPoint=dd}") && DKFilterMethod(classic, @selector(setIsLockSpeed:), "v", @[@"B"])) {
-        %init(DKPBClassicPress);
+    Class core = NSClassFromString(@"AWEDSpeedCoreContainer");
+    Class pure = NSClassFromString(@"AFDPureModePageLongPressFastSpeedController");
+    Class lock = NSClassFromString(@"AWEDSpeedLockSpeedContainer");
+    Class provider = NSClassFromString(@"AWEDPlayerSpeedController");
+    Class owners[] = {core, provider, classic, pure};
+    for (Class owner : owners) {
+        DKPBInstallPressCleanup(owner, @selector(setData:), YES);
+        DKPBInstallPressCleanup(owner, @selector(reset), NO);
+        DKPBInstallPressCleanup(owner, @selector(viewWillDisappear), NO);
     }
-    if (DKPBPressABI(NSClassFromString(@"AFDPureModePageLongPressFastSpeedController"), @"{CGPoint=dd}")) { %init(DKPBPurePress); }
-    if (DKFilterMethod(NSClassFromString(@"AWEDSpeedLockSpeedContainer"), @selector(setIsLockSpeed:), "v", @[@"B"])) { %init(DKPBLock); }
+    DKPBInstallGesture(provider, @selector(handleLongPressFastSpeed:));
+    DKPBInstallGesture(core, @selector(handleFastSpeed:));
+    DKPBInstallGesture(classic, @selector(handleLongPressFastSpeed:));
+    DKPBInstallGesture(classic, @selector(handleFastSpeed:));
+    DKPBInstallGesture(pure, @selector(handleLongPressFastSpeed:));
+    DKPBInstallValue(NSClassFromString(@"AWEDSpeedBasicConfig"), @selector(longPressSpeed));
+    DKPBInstallValue(object_getClass(NSClassFromString(@"AFDLongPressFastSpeedHelper")), @selector(longPressFastSpeedValue));
+    DKPBInstallValue(core, @selector(longPressFastSpeedValue));
+    DKPBInstallValue(classic, @selector(longPressFastSpeedValue));
+    DKPBInstallValue(pure, @selector(longPressFastSpeedValue));
+    DKPBInstallValue(NSClassFromString(@"AWEDSpeedPortraitContainer"), @selector(longPressSpeedValue));
+    DKPBInstallValue(lock, @selector(longPressSpeedValue));
+    DKPBInstallLock(classic);
+    DKPBInstallLock(lock);
+    if (DKFilterMethod(NSClassFromString(@"AFDPureModePageViewController"), @selector(viewWillDisappear:), "v", @[@"B"])) {
+        %init(DKPBPureExit);
+    }
     if (DKFilterMethod(NSClassFromString(@"AFDSpeedManager"), @selector(setIsLockedSpeedAwemeID:), "v", @[@"@"])) { %init(DKPBLockID); }
     if (DKFilterMethod(fast, @selector(updateSpeedLockBottomWithText:Type:), "v", @[@"@", @"q"])
         && DKFilterMethod(fast, @selector(updateSpeedImageViewHidden:tips:), "v", @[@"B", @"@"])
