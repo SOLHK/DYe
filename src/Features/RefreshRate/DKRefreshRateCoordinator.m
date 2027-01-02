@@ -610,18 +610,15 @@ static void DKHookSetDisplayLinkHFRReason(CADisplayLink *self, SEL _cmd, uint32_
 
 static void DKHookInvalidateDisplayLink(CADisplayLink *self, SEL _cmd) {
     // 将关联状态对象移出 os_unfair_lock 后再释放，彻底杜绝释放链路重入 CADisplayLink Hook 引发递归锁死。
-    DKTrackedDisplayLinkState *releasedState = nil;
     os_unfair_lock_lock(&gRefreshLock);
-    DKTrackedDisplayLinkState *state = objc_getAssociatedObject(self, &kDKDisplayLinkStateKey);
+    __attribute__((objc_precise_lifetime)) DKTrackedDisplayLinkState *state = objc_getAssociatedObject(self, &kDKDisplayLinkStateKey);
     if (state) {
         state.invalidated = YES;
         state.overrideApplied = NO;
-        releasedState = state;
     }
     [gTrackedLinks removeObject:self];
     objc_setAssociatedObject(self, &kDKDisplayLinkStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     os_unfair_lock_unlock(&gRefreshLock);
-    releasedState = nil;
 
     if (gOrigInvalidateDisplayLink) gOrigInvalidateDisplayLink(self, _cmd);
 }
@@ -748,17 +745,16 @@ static NSDictionary *DKHookBundleInfoDictionary(NSBundle *self, SEL _cmd) {
         NSMutableDictionary *copy = [orig mutableCopy];
         copy[@"CADisableMinimumFrameDurationOnPhone"] = @YES;
         NSDictionary *built = [copy copy];
-        NSDictionary *oldOrig = nil;
-        NSDictionary *oldPatched = nil;
+        // Keep both old values alive until after the critical section, even under ARC optimization.
         os_unfair_lock_lock(&gRefreshLock);
-        oldOrig = gCachedOrigInfoDict;
-        oldPatched = gCachedPatchedInfoDict;
+        __attribute__((objc_precise_lifetime)) NSDictionary *oldOrig = gCachedOrigInfoDict;
+        __attribute__((objc_precise_lifetime)) NSDictionary *oldPatched = gCachedPatchedInfoDict;
         gCachedOrigInfoDict = orig;
         gCachedPatchedInfoDict = built;
         patched = built;
         os_unfair_lock_unlock(&gRefreshLock);
-        oldOrig = nil;
-        oldPatched = nil;
+        (void)oldOrig;
+        (void)oldPatched;
     }
     return patched;
 }

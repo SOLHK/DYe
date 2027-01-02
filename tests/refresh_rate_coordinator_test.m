@@ -6,6 +6,7 @@
 #import <objc/runtime.h>
 
 #import "DKKeys.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -13,6 +14,10 @@
 #pragma mark - Minimal Settings / Prefs Harness
 
 static NSUInteger gChecks = 0;
+static NSUInteger hitchCount;
+void DKDiagnosticRecordHitch(double dtMs, double expectedMs, NSString *source, NSString *context) {
+    if (dtMs > expectedMs && [source isEqual:@"refresh_rate_ui_anim"] && [context isEqual:@"ui_displaylink"]) hitchCount++;
+}
 static NSString *gRegisteredKey = nil;
 static DKSettingItemBuilder gRegisteredBuilder = nil;
 static dispatch_block_t gRegisteredOnChange = nil;
@@ -155,6 +160,14 @@ static void registerLateLoadedHostClasses(void) {
 static void runRefreshRateRuntimeTests(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeObjectForKey:DKKeyGlobalHighRefreshRate];
+
+    DKRefreshRateResetUIAnimationClock();
+    DKRefreshRateRecordUIAnimationTimestamp(1.0, 120);
+    DKRefreshRateRecordUIAnimationTimestamp(1.04, 120);
+    DKRefreshRateResetUIAnimationClock();
+    DKRefreshRateRecordUIAnimationTimestamp(2.0, 120);
+    expect(hitchCount == 1, @"UI hitch reporting ignores the first frame after a clock reset");
+    DKRefreshRateResetUIAnimationClock();
 
     // 1. Settings registration & pure builder verification (default OFF, zero side effects).
     expect([gRegisteredKey isEqualToString:DKKeyGlobalHighRefreshRate], @"switch registered with DKKeyGlobalHighRefreshRate");

@@ -40,7 +40,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "-DDK_VERSION=@\"${version}\"" \
-    -I src/Features/RefreshRate -I src/Shared -I src/Shared/ThirdParty -I src/Settings -I src/Headers \
+    -I src/Features/RefreshRate -I src/Debug -I src/Shared -I src/Shared/ThirdParty -I src/Settings -I src/Headers \
     tests/refresh_rate_coordinator_test.m \
     src/Features/RefreshRate/DKRefreshRateCoordinator.m \
     "$build_dir/fishhook.o" \
