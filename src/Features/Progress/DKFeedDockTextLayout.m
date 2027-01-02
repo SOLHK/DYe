@@ -109,25 +109,25 @@ static NSUInteger gDKLineInkCacheCursor = 0;
 static CGRect DKFeedDockLineInk(CTLineRef text, id line) {
     if (objc_getAssociatedObject(line, &kDKLineInkTextKey) == (__bridge id)text)
         return [objc_getAssociatedObject(line, &kDKLineInkRectKey) CGRectValue];
-    // 性能优化 + Emoji 防漏算：CTRunGetImageBounds(run, NULL, ...) 在首次遇到 CJK/AppleColorEmoji(sbix 位图字体，如🎆)
-    // 时不仅会在主线程产生 2~4ms 轮廓提取尖峰，且 NULL CGContext 下位图 Emoji 可能返回空框导致多行文案底边偏低重叠！
-    // 统一采用 O(1) 排版度量 CTLineGetBoundsWithOptions + 字形上下缘联合包络，单行耗时 <3us 且完整覆盖彩色 Emoji 底边。
-    CGRect ink = CTLineGetBoundsWithOptions(text, kCTLineBoundsExcludeTypographicLeading);
-    CGFloat ascent = 0.0, descent = 0.0, leading = 0.0;
-    double typoWidth = CTLineGetTypographicBounds(text, &ascent, &descent, &leading);
-    if (typoWidth > 0.0 && (ascent > 0.0 || descent > 0.0)) {
-        CGRect typoRect = CGRectMake(0.0, -descent, (CGFloat)typoWidth, ascent + descent);
-        ink = CGRectIsEmpty(ink) ? typoRect : CGRectUnion(ink, typoRect);
+    // The typographic descent is not the bottom of the drawn glyphs. Cache
+    // actual ink per immutable line. Bitmap emoji may have no outline in a
+    // context-free query, so reserve descent only for those individual runs.
+    CGRect ink = CTLineGetImageBounds(text, NULL);
+    CFArrayRef runs = CTLineGetGlyphRuns(text);
+    for (CFIndex i = 0; i < CFArrayGetCount(runs); ++i) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+        CFDictionaryRef attrs = CTRunGetAttributes(run);
+        if (CFDictionaryContainsKey(attrs, kCTRunDelegateAttributeName)) continue;
+        CTFontRef font = (CTFontRef)CFDictionaryGetValue(attrs, kCTFontAttributeName);
+        if (!font || !(CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) || !CTRunGetGlyphCount(run)) continue;
+        CGPoint origin;
+        CTRunGetPositions(run, CFRangeMake(0, 1), &origin);
+        CGFloat ascent = 0, descent = 0;
+        CGFloat width = CTRunGetTypographicBounds(run, CFRangeMake(0, 0), &ascent, &descent, NULL);
+        CGRect color = CGRectMake(origin.x, origin.y - descent, width, ascent + descent);
+        if (!CGRectIsEmpty(color)) ink = CGRectIsEmpty(ink) ? color : CGRectUnion(ink, color);
     }
-    if (CGRectIsEmpty(ink)) {
-        CFArrayRef runs = CTLineGetGlyphRuns(text);
-        for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
-            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
-            if (CFDictionaryContainsKey(CTRunGetAttributes(run), kCTRunDelegateAttributeName)) continue;
-            CGRect rect = CTRunGetImageBounds(run, NULL, CFRangeMake(0, 0));
-            if (!CGRectIsEmpty(rect)) ink = CGRectUnion(ink, rect);
-        }
-    }
+    if (CGRectIsEmpty(ink)) ink = CTLineGetBoundsWithOptions(text, kCTLineBoundsExcludeTypographicLeading);
     id evict = gDKLineInkCacheRing[gDKLineInkCacheCursor];
     if (evict && evict != line) {
         objc_setAssociatedObject(evict, &kDKLineInkTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
