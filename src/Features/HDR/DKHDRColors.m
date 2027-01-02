@@ -510,7 +510,7 @@ static UIColor *DKFromCG(CGColorRef color) {
         NSAttributedString *text = _original;
         if (![text isKindOfClass:NSAttributedString.class] || text.length == 0) return nil;
         NSRange run = NSMakeRange(0, 0);
-        UIColor *ink = [text attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:&run];
+        UIColor *ink = [text attribute:NSForegroundColorAttributeName atIndex:0 longestEffectiveRange:&run inRange:NSMakeRange(0, text.length)];
         // 防御 iOS 26/27 CoreText 多段 attributedText 含 linearExposure 变黑缺陷：仅允许整段单一前景色。
         if (![ink isKindOfClass:UIColor.class] || !NSEqualRanges(run, NSMakeRange(0, text.length))) {
             DKHDRRecordUnsupportedControl(NSStringFromClass(_view.class), @"多段彩色attributedText(规避iOS26 CoreText黑字缺陷)");
@@ -623,6 +623,9 @@ static UIColor *DKFromCG(CGColorRef color) {
     }
     if (nextValue != _original) {
         [self write:nextValue];
+        // A UILabel ink update can change its backing format. Keep the original
+        // snapshot for SDR restoration and reassert the format after UIKit writes.
+        if (_field == DKText || _field == DKRichText) [self prepareDrawingLayer];
     }
     [_layer setNeedsDisplay];
     if (_view.layer && _view.layer != _layer) [_view.layer setNeedsDisplay];
@@ -780,17 +783,20 @@ void DKHDRUpdateColors(UIViewController *page, unsigned mask, CGFloat exposure) 
                    (DKMediaMethod(v.class, @selector(textColor), "@") && DKMediaMethod(v.class, @selector(setTextColor:), "v@"))) {
             NSAttributedString *text = [v respondsToSelector:@selector(attributedText)] ? [(UILabel *)v attributedText] : nil;
             NSRange run = NSMakeRange(0, 0);
-            BOOL hasRichColor = text.length > 0
-                && [text attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:&run] != nil;
-            if (hasRichColor && [v respondsToSelector:@selector(setAttributedText:)]) {
-                if (NSEqualRanges(run, NSMakeRange(0, text.length))) {
-                    DKBind(v, v.layer, role, DKRichText, exposure);
-                } else {
-                    DKHDRRecordUnsupportedControl(NSStringFromClass(v.class), @"多段彩色UILabel(规避iOS26 CoreText黑字缺陷)");
-                }
-            } else {
-                DKBind(v, v.layer, role, DKText, exposure);
+            NSRange all = NSMakeRange(0, text.length);
+            UIColor *ink = text.length ? [text attribute:NSForegroundColorAttributeName atIndex:0
+                                      longestEffectiveRange:&run inRange:all] : nil;
+            if (text.length && !NSEqualRanges(run, all)) {
+                DKHDRRecordUnsupportedControl(NSStringFromClass(v.class), @"多段彩色UILabel(规避iOS26 CoreText黑字缺陷)");
+                return;
             }
+            // UIKit synthesizes attributedText for ordinary labels too. Keep
+            // their single foreground on textColor so the exposure survives
+            // re-layout and remains observable through the same property.
+            BOOL plain = !ink || ([v isKindOfClass:UILabel.class] &&
+                ([ink isEqual:((UILabel *)v).textColor] ||
+                 (DKHDRColorIsWhiteInk(ink) && DKHDRColorIsWhiteInk(((UILabel *)v).textColor))));
+            DKBind(v, v.layer, role, plain || ![v respondsToSelector:@selector(setAttributedText:)] ? DKText : DKRichText, exposure);
         }
     });
     for (NSInteger i = (NSInteger)bindings.count - 1; i >= 0; i--) {

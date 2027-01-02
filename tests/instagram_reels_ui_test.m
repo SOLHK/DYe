@@ -109,7 +109,8 @@ static void verifyHDRBindings(UIView *stage) {
     expect(outline && CGColorGetContentHeadroom(outline.strokeColor) > 2.3 &&
            [outline.preferredDynamicRange isEqual:CADynamicRangeHigh], @"HDR heart has explicit headroom");
     expect(count.textColor.linearExposure > 2.3 && [count.layer.contentsFormat isEqual:kCAContentsFormatRGBA16Float],
-           @"Right rail numbers retain their HDR drawing format");
+           [NSString stringWithFormat:@"Right rail numbers retain their HDR drawing format (exposure %.3f, format %@, range %@)",
+                count.textColor.linearExposure, count.layer.contentsFormat, count.layer.preferredDynamicRange]);
     expect(CGImageGetContentHeadroom(icon.image.CGImage) > 1 && title.textColor.linearExposure == 1,
            @"Enabling just Dock icons keeps the title at SDR");
     [heart setActive:NO animated:NO];
