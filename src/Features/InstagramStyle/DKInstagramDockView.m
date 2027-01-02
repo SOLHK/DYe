@@ -2594,6 +2594,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
     CGFloat finalRenderSx = (CGFloat)fmax(0.12, (double)renderSx * warpSx);
     CGFloat finalRenderSy = (CGFloat)fmax(0.05, (double)renderSy * warpSy);
+    // 横向拉伸压低高度时，以未压缩的顶边为锚点。实际玻璃、命中和读回共用补偿，
+    // 纵向手势和回弹仍使用原有的 dy 与 warpTy。
+    warpTy += 0.5 * restVisH * (renderSy - sy) * warpSy;
     // 与 readPresentedCapsuleWidth:center: 采用相同的形变后坐标，连续快滑时可以直接插值。
     CGFloat renderedWidth = restVisW * finalRenderSx;
     CGFloat renderedHeight = restVisH * finalRenderSy;
