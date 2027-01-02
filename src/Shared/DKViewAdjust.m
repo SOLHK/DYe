@@ -29,6 +29,8 @@ static char kDKAdjustFadeMaskKey;
 @property (nonatomic) CGAffineTransform appearance;
 @property (nonatomic) CGAffineTransform applied;
 @property (nonatomic) CGFloat translationY;
+@property (nonatomic) CGAffineTransform pose;
+@property (nonatomic) BOOL hasPose;
 @property (nonatomic) CGPoint hostTempTranslation;
 @property (nonatomic) BOOL hostWriting;
 @end
@@ -214,6 +216,14 @@ static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState 
                                        CGAffineTransform current, CGAffineTransform appearance,
                                        CGFloat translationY) {
     CGAffineTransform target = appearance;
+    // Independent, non-accumulating attitude. UIKit and hit testing see the same composed transform.
+    if (state.hasPose) {
+        CGFloat tx = target.tx, ty = target.ty;
+        target.tx = target.ty = 0;
+        target = CGAffineTransformConcat(target, state.pose);
+        target.tx += tx;
+        target.ty += ty;
+    }
     // 增加父坐标的位移与宿主临时偏移（如长按倍速），缩放与旋转只保留在原生和外观矩阵里。
     target.tx += state.hostTempTranslation.x;
     target.ty += state.hostTempTranslation.y + translationY;
@@ -256,6 +266,25 @@ void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
                              clear ? nil : [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+void DKAdjustSetPose(UIView *view, CGAffineTransform pose) {
+    if (!view) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    BOOL clear = CGAffineTransformIsIdentity(pose);
+    if (state.hostWriting || (clear && !state.hasPose)) return;
+    CGAffineTransform current = view.transform;
+    BOOL owned = state && DKAdjustDockTransformsEqual(current, state.applied);
+    if (!state) {
+        state = [DKAdjustDockTransformState new];
+        objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!owned && state.translationY == 0) state.hostTempTranslation = CGPointZero;
+    state.hasPose = !clear;
+    state.pose = pose;
+    DKAdjustApplyDockTransform(view, state, current, owned ? state.appearance : current, state.translationY);
+    if (clear && state.translationY == 0)
+        objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
     if (!view || !isfinite(translationY)) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
@@ -263,7 +292,7 @@ void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
 
     CGAffineTransform current = view.transform;
     BOOL owned = state && DKAdjustDockTransformsEqual(current, state.applied);
-    if (translationY == 0.0) {
+    if (translationY == 0.0 && !state.hasPose) {
         if (owned) {
             CGAffineTransform rest = state.appearance;
             rest.tx += state.hostTempTranslation.x;
@@ -289,7 +318,7 @@ CGFloat DKAdjustDockTranslation(UIView *view) {
     if (!state) return 0.0;
     CGAffineTransform current = view.transform;
     if (!DKAdjustDockTransformsEqual(current, state.applied)) return 0.0;
-    return current.ty - state.appearance.ty;
+    return state.translationY + state.hostTempTranslation.y;
 }
 
 static CGAffineTransform DKAdjustExpectedCleanAppearance(UIView *view, DKAdjustDockTransformState *state) {
@@ -311,7 +340,7 @@ void DKAdjustReassertDockTranslation(UIView *view) {
 void DKAdjustBeginHostTransformWrite(UIView *view) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
-    if (!state || fabs(state.translationY) < 1e-6) return;
+    if (!state || (!state.hasPose && fabs(state.translationY) < 1e-6)) return;
     // The element stack setTransform: hook must not add the Dock translation
     // inside this write and then let End capture it as the host's own offset.
     state.hostWriting = YES;
@@ -328,6 +357,7 @@ void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
     if (!state) return;
+    if (state.hasPose && !state.hostWriting) return;
     state.hostWriting = NO;
     CGAffineTransform afterHost = view.transform;
     CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);

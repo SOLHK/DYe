@@ -76,8 +76,56 @@ int main(void) {
 
         // 2. 倍速预设、区间钳制与三种记忆模式（DefaultOnly / LastUsed / PerWork）。
         NSArray<NSNumber *> *presets = [DKSmartPlaybackEngine standardSpeedPresets];
-        DKAssert(presets.count == 7 && fabs(presets.firstObject.doubleValue - 0.5) < 0.001 && fabs(presets.lastObject.doubleValue - 2.0) < 0.001,
-                 @"Standard presets cover 0.5x..2.0x");
+        DKAssert(presets.count == 24, @"24 presets");
+        for (NSUInteger i = 0; i < presets.count; i++) {
+            double expected = i < 8 ? (i + 1) * 0.25 : 2.5 + (i - 8) * 0.5;
+            DKAssert(presets[i].doubleValue == expected, @"No missing or duplicated speed");
+        }
+        DKAssert([engine clampSpeed:0.1] == .25 && [engine clampSpeed:11] == 10, @"0.25–10 configuration");
+        DKAssert([DKPBRateText(3.25) isEqual:@"3.25"] && [DKPBRateText(6.8) isEqual:@"6.8"] &&
+                 [DKPBRateText(1.35) isEqual:@"1.35"] && [DKPBRateText(10) isEqual:@"10"], @"No significant digit loss");
+        DKAssert(isnan(DKPBParseSpeed(@"0.24")) && isnan(DKPBParseSpeed(@"10.01")) &&
+                 isnan(DKPBParseSpeed(@"2foo")) && isnan(DKPBParseSpeed(@"4.555")) &&
+                 DKPBParseSpeed(@"6,8") == 6.8 && DKPBParseSpeed(@"0.25") == 0.25 && DKPBParseSpeed(@"10") == 10, @"Strict decimal parsing");
+        DKAssert(DKPBParseTime(@"01:03.125") == 63.125 && DKPBParseTime(@"0") == 0 &&
+                 isnan(DKPBParseTime(@"1:60")) && isnan(DKPBParseTime(@"-1")) && isnan(DKPBParseTime(@"3.3:12")), @"Segment time validation");
+        DKPBMemoryStore *old = [DKPBMemoryStore new];
+        [old setObject:@1 forKey:@"DYKillerSmartPlayback.schemaVersion"];
+        [old setObject:@YES forKey:DKSmartPlaybackEnabledKey];
+        [old setObject:@300 forKey:DKSmartPlaybackDefaultSpeedX100Key];
+        DKSmartPlaybackEngine *upgraded = [[DKSmartPlaybackEngine alloc] initWithStore:old];
+        DKAssert(!upgraded.automaticallyAppliesSavedSpeed && [upgraded pressSpeedForAwemeID:@"42" manualRate:0] == 3,
+            @"3.4.9 stored 3x with auto application off still drives long press");
+        DKAssert([upgraded pressSpeedForAwemeID:@"42" manualRate:3.25] == 3.25, @"Quick speed wins for this work");
+        [old setObject:@1 forKey:DKPBPressModeKey];
+        [old setObject:@1000 forKey:DKPBPressRateKey];
+        DKAssert([upgraded pressSpeedForAwemeID:@"42" manualRate:1.35] == 10, @"Independent 10x press");
+        [old setObject:@2 forKey:DKPBPressModeKey];
+        DKAssert([upgraded pressSpeedForAwemeID:@"42" manualRate:5] == 0, @"Native mode bypasses overrides");
+        [old setObject:@1 forKey:DKSmartPlaybackSpeedMemoryModeKey];
+        [upgraded applyUserSelectedSpeed:10 forAwemeID:@"42"];
+        DKAssert([upgraded targetSpeedForAwemeID:@"43"] == 10, @"Last used 10x");
+        [old setObject:@2 forKey:DKSmartPlaybackSpeedMemoryModeKey];
+        [upgraded applyUserSelectedSpeed:6.8 forAwemeID:@"42"];
+        [old setObject:@YES forKey:DKPBSegmentsKey];
+        [old setObject:@YES forKey:DKPBRememberSegmentsKey];
+        [upgraded saveSegmentFrom:0 to:12.375 work:@"42"];
+        [old setObject:@YES forKey:DKPBKeepPausedKey];
+        DKPBMemoryStore *copy = [DKPBMemoryStore new];
+        for (DKSettingsValue *item in DKSmartPlaybackBackupValues()) {
+            id raw = [item currentValueInStore:old];
+            id valid = [item normalize:raw reason:NULL];
+            DKAssert(valid != nil, @"New backup values normalize");
+            [item writeValue:valid toStore:copy];
+            if ([item.key isEqual:DKPBPressRateKey])
+                DKAssert([item normalize:@1000 reason:NULL] && ![item normalize:@1001 reason:NULL], @"Upper backup limit");
+        }
+        DKSmartPlaybackEngine *restored = [[DKSmartPlaybackEngine alloc] initWithStore:copy];
+        DKAssert([restored targetSpeedForAwemeID:@"42"] == 6.8 && [restored targetSpeedForAwemeID:@"43"] == 3, @"Per-work speed round trip");
+        DKAssert([[restored segmentForWork:@"42"] isEqual:@[@0, @12.375]] && ![restored segmentForWork:@"43"] &&
+                 restored.keepsPausedOnReturn, @"Segment and foreground preferences round trip");
+        [restored resetAllSettings];
+        DKAssert(!restored.keepsPausedOnReturn && !restored.allowsSegments && ![restored segmentForWork:@"42"], @"Reset all extensions");
         engine.minSupportedSpeed = 0.5;
         engine.maxSupportedSpeed = 2.0;
         DKAssert(fabs([engine clampSpeed:3.5] - 2.0) < 0.001, @"Speed clamped to maxSupportedSpeed");

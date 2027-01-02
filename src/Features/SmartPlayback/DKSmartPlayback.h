@@ -11,7 +11,7 @@
 #import "DKFeedPagingArbiter.h"
 #import "DKSettingsValue.h"
 
-@class UITableView;
+@class UITableView, UIViewController;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -87,8 +87,8 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 /// 运行时探测到的播放器真实能力（未验证前保持保守默认）。
 @property (nonatomic, assign) BOOL speedControlVerified;
 @property (nonatomic, assign) BOOL seekCapabilityVerified;
-@property (nonatomic, assign) double minSupportedSpeed; // 默认 0.5
-@property (nonatomic, assign) double maxSupportedSpeed; // 默认 2.0（验证支持更高时扩展至 3.0）
+@property (nonatomic, assign) double minSupportedSpeed; // 配置下限 0.25
+@property (nonatomic, assign) double maxSupportedSpeed; // 配置上限 10，不能代表设备已实测
 @property (nonatomic, copy) NSString *verifiedSpeedSelector;
 @property (nonatomic, copy) NSString *verifiedSeekSelector;
 
@@ -97,6 +97,12 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 
 - (BOOL)isEnabled;
 - (double)defaultSpeed;
+- (double)pressSpeedForAwemeID:(nullable NSString *)workID manualRate:(double)manualRate;
+- (BOOL)keepsPausedOnReturn;
+- (BOOL)allowsSegments;
+- (nullable NSArray<NSNumber *> *)segmentForWork:(NSString *)workID;
+- (void)saveSegmentFrom:(double)a to:(double)b work:(NSString *)workID;
+- (void)clearSegments;
 - (BOOL)automaticallyAppliesSavedSpeed;
 - (DKSmartPlaybackSpeedMemoryMode)speedMemoryMode;
 - (BOOL)isQuickSpeedMenuEnabled;
@@ -106,7 +112,7 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 - (BOOL)isProgressMemoryEnabled;
 - (NSUInteger)progressMemoryCapacity;
 
-/// 标准倍速预设：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0。
+/// 标准倍速预设：0.25 至 2 每档 0.25，之后每档 0.5 至 10。
 + (NSArray<NSNumber *> *)standardSpeedPresets;
 
 /// 按当前配置与记忆模式计算该作品应使用的真实倍速（关闭时恒为 1.0x）。
@@ -115,7 +121,7 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 /// 记录用户主动切换的倍速，并按记忆模式持久化。
 - (double)applyUserSelectedSpeed:(double)requestedSpeed forAwemeID:(nullable NSString *)awemeID;
 
-/// 校验并钳制倍速到播放器真实支持区间。
+/// 校验并钳制倍速到配置区间。
 - (double)clampSpeed:(double)speed;
 
 /// 播放结束回调核心决策：严格保证循环三态互斥、直播/图文例外、守护中断与翻页仲裁互斥。
@@ -158,7 +164,7 @@ extern "C" {
 extern NSString *const DKSmartPlaybackSettingsKey;
 extern NSString *const DKSmartPlaybackEnabledKey;
 extern NSString *const DKSmartPlaybackAutoApplySpeedKey;
-extern NSString *const DKSmartPlaybackDefaultSpeedX100Key;      // 整数：50..300（100 = 1.0x）
+extern NSString *const DKSmartPlaybackDefaultSpeedX100Key;      // 整数：25..1000（100 = 1.0x）
 extern NSString *const DKSmartPlaybackSpeedMemoryModeKey;       // 0 默认 / 1 上次 / 2 按作品
 extern NSString *const DKSmartPlaybackLastSpeedX100Key;         // 记忆的上次倍速（x100）
 extern NSString *const DKSmartPlaybackQuickSpeedMenuKey;        // 长按菜单快捷倍速入口开关
@@ -169,6 +175,18 @@ extern NSString *const DKSmartPlaybackProgressEnabledKey;       // 播放进度�
 extern NSString *const DKSmartPlaybackProgressCapacityKey;      // 进度记忆上限（默认 500）
 extern NSString *const DKSmartPlaybackProgressStorageKey;       // 纯本地进度记录，不随备份上传
 
+extern NSString *const DKPBPressModeKey;
+extern NSString *const DKPBPressRateKey;
+extern NSString *const DKPBKeepPausedKey;
+extern NSString *const DKPBSegmentsKey;
+extern NSString *const DKPBRememberSegmentsKey;
+NSString *DKPBRateText(double rate);
+double DKPBParseSpeed(NSString * _Nullable text);
+double DKPBParseTime(NSString * _Nullable text);
+BOOL DKPBBlocksPaging(NSString * _Nullable workID);
+void DKPBUserPlay(UIViewController * _Nullable page);
+void DKPBResetSegments(void);
+void DKPBRefreshOptions(void);
 NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void);
 NSString *DKSmartPlaybackSceneKey(DKSmartFeedScene scene);
 NSString *DKSmartPlaybackEndBehaviorTitle(DKSmartPlaybackEndBehavior behavior);

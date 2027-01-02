@@ -22,7 +22,15 @@ NSString *const DKSmartPlaybackProgressCapacityKey = @"DYKillerSmartPlayback.pro
 NSString *const DKSmartPlaybackProgressStorageKey = @"DYKillerSmartPlayback.progress.records";
 
 static NSString *const kDKSmartPlaybackSchemaKey = @"DYKillerSmartPlayback.schemaVersion";
-static const NSInteger kDKSmartPlaybackSchemaVersion = 1;
+// v1 的 x100 原值仍有效，备份允许读入旧版本。新增键不改变旧的自动应用授权。
+static const NSInteger kDKSmartPlaybackSchemaVersion = 2;
+NSString *const DKPBPressModeKey = @"DYKillerSmartPlayback.press.mode";
+NSString *const DKPBPressRateKey = @"DYKillerSmartPlayback.press.rateX100";
+NSString *const DKPBKeepPausedKey = @"DYKillerSmartPlayback.keepPausedOnReturn";
+NSString *const DKPBSegmentsKey = @"DYKillerSmartPlayback.segments";
+NSString *const DKPBRememberSegmentsKey = @"DYKillerSmartPlayback.rememberSegments";
+static NSString *const kDKPBWorkPrefix = @"DYKillerSmartPlayback.speedByWork.";
+static NSString *const kDKPBSegmentPrefix = @"DYKillerSmartPlayback.segmentByWork.";
 static const NSUInteger kDKPerWorkSpeedCacheLimit = 500;
 
 static long long DKPBReadInt(id<DKSettingsStore> store, NSString *key, long long fallback) {
@@ -42,6 +50,38 @@ static BOOL DKPBReadBool(id<DKSettingsStore> store, NSString *key, BOOL fallback
     return [raw respondsToSelector:@selector(boolValue)] ? [raw boolValue] : fallback;
 }
 
+NSString *DKPBRateText(double rate) {
+    if (!isfinite(rate) || rate <= 0) return @"待测";
+    NSString *s = [NSString stringWithFormat:@"%.2f", rate];
+    if ([s hasSuffix:@".00"]) return [s substringToIndex:s.length - 3];
+    return [s hasSuffix:@"0"] ? [s substringToIndex:s.length - 1] : s;
+}
+
+static double DKPBDecimal(NSString *text, NSUInteger precision) {
+    if (!text.length || text.length > 12) return NAN;
+    NSString *s = [text stringByReplacingOccurrencesOfString:@"," withString:@"."];
+    NSArray<NSString *> *parts = [s componentsSeparatedByString:@"."];
+    if (parts.count > 2 || (parts.count == 2 && parts.lastObject.length > precision)) return NAN;
+    NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    for (NSString *part in parts)
+        if (!part.length || [part rangeOfCharacterFromSet:invalid].location != NSNotFound) return NAN;
+    return s.doubleValue;
+}
+
+double DKPBParseSpeed(NSString *text) {
+    double v = DKPBDecimal([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet], 2);
+    return v >= 0.25 && v <= 10 ? v : NAN;
+}
+
+double DKPBParseTime(NSString *text) {
+    NSArray<NSString *> *parts = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+        componentsSeparatedByString:@":"];
+    if (parts.count == 1) return DKPBDecimal(parts.firstObject, 3);
+    if (parts.count != 2) return NAN;
+    double sec = DKPBDecimal(parts.lastObject, 3);
+    return sec < 60 ? 60 * DKPBDecimal(parts.firstObject, 0) + sec : NAN;
+}
+
 NSString *DKSmartPlaybackSceneKey(DKSmartFeedScene scene) {
     return [DKSmartPlaybackScenePrefix stringByAppendingString:DKSmartFeedSceneID(scene)];
 }
@@ -57,11 +97,11 @@ NSString *DKSmartPlaybackEndBehaviorTitle(DKSmartPlaybackEndBehavior behavior) {
 
 NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     return @[
-        [DKSettingsValue integerWithKey:kDKSmartPlaybackSchemaKey minimum:kDKSmartPlaybackSchemaVersion maximum:kDKSmartPlaybackSchemaVersion],
+        [DKSettingsValue integerWithKey:kDKSmartPlaybackSchemaKey minimum:1 maximum:kDKSmartPlaybackSchemaVersion],
         [DKSettingsValue boolWithKey:DKSmartPlaybackEnabledKey],
-        [DKSettingsValue integerWithKey:DKSmartPlaybackDefaultSpeedX100Key minimum:25 maximum:300],
+        [DKSettingsValue integerWithKey:DKSmartPlaybackDefaultSpeedX100Key minimum:25 maximum:1000],
         [DKSettingsValue integerWithKey:DKSmartPlaybackSpeedMemoryModeKey minimum:0 maximum:2],
-        [DKSettingsValue integerWithKey:DKSmartPlaybackLastSpeedX100Key minimum:25 maximum:300],
+        [DKSettingsValue integerWithKey:DKSmartPlaybackLastSpeedX100Key minimum:25 maximum:1000],
         [DKSettingsValue boolWithKey:DKSmartPlaybackQuickSpeedMenuKey],
         [DKSettingsValue integerWithKey:DKSmartPlaybackEndBehaviorKey minimum:0 maximum:3],
         [DKSettingsValue integerWithKey:DKSmartPlaybackAutoScrollDelayTenthsKey minimum:0 maximum:100],
@@ -69,6 +109,13 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
         [DKSettingsValue boolWithKey:DKSmartPlaybackProgressEnabledKey],
         [DKSettingsValue integerWithKey:DKSmartPlaybackProgressCapacityKey minimum:50 maximum:5000],
         [DKSettingsValue boolWithKey:DKSmartPlaybackAutoApplySpeedKey],
+        [DKSettingsValue integerWithKey:DKPBPressModeKey minimum:0 maximum:2],
+        [DKSettingsValue integerWithKey:DKPBPressRateKey minimum:25 maximum:1000],
+        [DKSettingsValue boolWithKey:DKPBKeepPausedKey],
+        [DKSettingsValue boolWithKey:DKPBSegmentsKey],
+        [DKSettingsValue boolWithKey:DKPBRememberSegmentsKey],
+        [DKSettingsValue integerMapWithPrefix:kDKPBWorkPrefix minimum:25 maximum:1000],
+        [DKSettingsValue stringMapWithPrefix:kDKPBSegmentPrefix maxWidth:40],
     ];
 }
 
@@ -336,8 +383,6 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     id<DKSettingsStore> _store;
     DKSmartPlaybackProgressStore *_progressStore;
     NSUInteger _configVersion;
-    NSMutableDictionary<NSString *, NSNumber *> *_perWorkSpeeds;
-    NSMutableArray<NSString *> *_perWorkSpeedOrder;
     NSUInteger _endEventCount;
     NSUInteger _autoNextScheduledCount;
     NSUInteger _stopAtEndCount;
@@ -354,7 +399,8 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
 }
 
 + (NSArray<NSNumber *> *)standardSpeedPresets {
-    return @[ @0.5, @0.75, @1.0, @1.25, @1.5, @1.75, @2.0 ];
+    return @[ @0.25, @0.5, @0.75, @1, @1.25, @1.5, @1.75, @2, @2.5, @3, @3.5, @4,
+              @4.5, @5, @5.5, @6, @6.5, @7, @7.5, @8, @8.5, @9, @9.5, @10 ];
 }
 
 - (instancetype)initWithStore:(id<DKSettingsStore>)store {
@@ -363,12 +409,12 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
         _store = store ?: NSUserDefaults.standardUserDefaults;
         _progressStore = [[DKSmartPlaybackProgressStore alloc] initWithStore:_store];
         _configVersion = 1;
-        _minSupportedSpeed = 0.5;
-        _maxSupportedSpeed = 3.0;
+        _minSupportedSpeed = 0.25;
+        _maxSupportedSpeed = 10.0;
         _verifiedSpeedSelector = @"unprobed";
         _verifiedSeekSelector = @"unprobed";
-        _perWorkSpeeds = [NSMutableDictionary dictionary];
-        _perWorkSpeedOrder = [NSMutableArray array];
+        if (DKPBReadInt(_store, kDKSmartPlaybackSchemaKey, 0) == 1)
+            [_store setObject:@(kDKSmartPlaybackSchemaVersion) forKey:kDKSmartPlaybackSchemaKey];
     }
     return self;
 }
@@ -390,7 +436,7 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
 - (double)clampSpeed:(double)speed {
     if (!isfinite(speed) || speed <= 0.0) return 1.0;
     double lo = MAX(0.25, self.minSupportedSpeed);
-    double hi = MIN(4.0, MAX(lo, self.maxSupportedSpeed));
+    double hi = MIN(10.0, MAX(lo, self.maxSupportedSpeed));
     double clamped = fmax(lo, fmin(hi, speed));
     return round(clamped * 100.0) / 100.0;
 }
@@ -449,16 +495,68 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     if (!self.isEnabled) return 1.0;
     DKSmartPlaybackSpeedMemoryMode mode = self.speedMemoryMode;
     if (mode == DKSmartPlaybackSpeedMemoryPerWork && awemeID.length) {
-        os_unfair_lock_lock(&_lock);
-        NSNumber *saved = _perWorkSpeeds[awemeID];
-        os_unfair_lock_unlock(&_lock);
-        if (saved) return [self clampSpeed:saved.doubleValue];
+        long long saved = DKPBReadInt(_store, [kDKPBWorkPrefix stringByAppendingString:awemeID], 0);
+        if (saved >= 25 && saved <= 1000) return [self clampSpeed:saved / 100.0];
     }
     if (mode == DKSmartPlaybackSpeedMemoryLastUsed) {
         long long last = DKPBReadInt(_store, DKSmartPlaybackLastSpeedX100Key, 0);
-        if (last >= 25 && last <= 300) return [self clampSpeed:(double)last / 100.0];
+        if (last >= 25 && last <= 1000) return [self clampSpeed:(double)last / 100.0];
     }
     return self.defaultSpeed;
+}
+
+- (double)pressSpeedForAwemeID:(NSString *)workID manualRate:(double)manualRate {
+    if (!self.isEnabled) return 0;
+    NSInteger mode = (NSInteger)DKPBReadInt(_store, DKPBPressModeKey, 0);
+    if (mode == 2) return 0; // 保留原生手势全链路
+    if (mode == 1) return [self clampSpeed:DKPBReadInt(_store, DKPBPressRateKey, 200) / 100.0];
+    if (manualRate > 0) return [self clampSpeed:manualRate];
+    if (![_store objectForKey:DKSmartPlaybackDefaultSpeedX100Key]) {
+        BOOL last = self.speedMemoryMode == DKSmartPlaybackSpeedMemoryLastUsed && [_store objectForKey:DKSmartPlaybackLastSpeedX100Key];
+        BOOL saved = self.speedMemoryMode == DKSmartPlaybackSpeedMemoryPerWork && workID.length
+            && [_store objectForKey:[kDKPBWorkPrefix stringByAppendingString:workID]];
+        if (!last && !saved) return 0;
+    }
+    return [self targetSpeedForAwemeID:workID];
+}
+
+- (BOOL)keepsPausedOnReturn { return DKPBReadBool(_store, DKPBKeepPausedKey, NO); }
+- (BOOL)allowsSegments { return self.isEnabled && DKPBReadBool(_store, DKPBSegmentsKey, NO); }
+
+// 仅用户选档或编辑区间时修改存储。作品 ID 递增，优先移除最早作品。
+- (void)saveValue:(id)value prefix:(NSString *)prefix work:(NSString *)workID {
+    if (!workID.length) return;
+    NSString *key = [prefix stringByAppendingString:workID];
+    NSArray *keys = [_store dk_keysWithPrefix:prefix];
+    if (keys.count >= kDKPerWorkSpeedCacheLimit && ![_store objectForKey:key]) {
+        NSArray *sorted = [keys sortedArrayUsingSelector:@selector(compare:)];
+        for (NSUInteger i = 0; i <= keys.count - kDKPerWorkSpeedCacheLimit; i++)
+            [_store removeObjectForKey:sorted[i]];
+    }
+    [_store setObject:value forKey:key];
+}
+
+- (NSArray<NSNumber *> *)segmentForWork:(NSString *)workID {
+    if (!workID.length || !self.allowsSegments || !DKPBReadBool(_store, DKPBRememberSegmentsKey, NO)) return nil;
+    id raw = [_store objectForKey:[kDKPBSegmentPrefix stringByAppendingString:workID]];
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSArray *pair = [raw componentsSeparatedByString:@"/"];
+    if (pair.count != 2) return nil;
+    double a = DKPBParseTime(pair[0]), b = DKPBParseTime(pair[1]);
+    return a >= 0 && b > a ? @[@(a), @(b)] : nil;
+}
+
+- (void)saveSegmentFrom:(double)a to:(double)b work:(NSString *)workID {
+    if (!workID.length) return;
+    if (!isfinite(a) || !isfinite(b) || a < 0 || b <= a) {
+        [_store removeObjectForKey:[kDKPBSegmentPrefix stringByAppendingString:workID]];
+    } else if (self.allowsSegments && DKPBReadBool(_store, DKPBRememberSegmentsKey, NO)) {
+        [self saveValue:[NSString stringWithFormat:@"%.3f/%.3f", a, b] prefix:kDKPBSegmentPrefix work:workID];
+    }
+}
+
+- (void)clearSegments {
+    for (NSString *key in [_store dk_keysWithPrefix:kDKPBSegmentPrefix]) [_store removeObjectForKey:key];
 }
 
 - (double)applyUserSelectedSpeed:(double)requestedSpeed forAwemeID:(NSString *)awemeID {
@@ -469,17 +567,7 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     if (mode == DKSmartPlaybackSpeedMemoryLastUsed) {
         [_store setObject:@(x100) forKey:DKSmartPlaybackLastSpeedX100Key];
     } else if (mode == DKSmartPlaybackSpeedMemoryPerWork && awemeID.length) {
-        os_unfair_lock_lock(&_lock);
-        if (!_perWorkSpeeds[awemeID]) {
-            [_perWorkSpeedOrder addObject:awemeID];
-            if (_perWorkSpeedOrder.count > kDKPerWorkSpeedCacheLimit) {
-                NSString *oldest = _perWorkSpeedOrder.firstObject;
-                [_perWorkSpeedOrder removeObjectAtIndex:0];
-                if (oldest) [_perWorkSpeeds removeObjectForKey:oldest];
-            }
-        }
-        _perWorkSpeeds[awemeID] = @(speed);
-        os_unfair_lock_unlock(&_lock);
+        [self saveValue:@(x100) prefix:kDKPBWorkPrefix work:awemeID];
     }
     return speed;
 }
@@ -629,18 +717,14 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
         }
     }
     self.manualAutoScrollPaused = NO;
-    os_unfair_lock_lock(&_lock);
-    [_perWorkSpeeds removeAllObjects];
-    [_perWorkSpeedOrder removeAllObjects];
-    os_unfair_lock_unlock(&_lock);
     [self invalidateConfiguration];
 }
 
 - (NSString *)diagnosticsSummary {
     os_unfair_lock_lock(&_lock);
     NSUInteger ends = _endEventCount, autoNext = _autoNextScheduledCount, stops = _stopAtEndCount, guards = _guardSuppressedCount;
-    NSUInteger perWork = _perWorkSpeeds.count;
     os_unfair_lock_unlock(&_lock);
+    NSUInteger perWork = [_store dk_keysWithPrefix:kDKPBWorkPrefix].count;
 
     NSMutableArray<NSString *> *scenes = [NSMutableArray array];
     for (NSNumber *num in DKSmartFeedSupportedScenes()) {

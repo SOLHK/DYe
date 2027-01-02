@@ -14,6 +14,7 @@
 #import "DKSmartCleanPolicy.h"
 #import "DKSmartFeedFilter.h"
 #import "DKSmartPlayback.h"
+#import "DKGlassMotion.h"
 #import "DKTabBarCollapse.h"
 #import "DKTopBarMotion.h"
 #import "DKVideoQualityLogic.h"
@@ -324,6 +325,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                                                              icon:@"ic_rectangleonrectangleup_outlined_20"
                                                        identifier:DKKeySettingsPageGlass
                                                          sections:@[
+        DKSection(@"设备姿态", @[
+            DKRow(DKGlassMotionSettingsKey, @"ic_switch_outlined"),
+        ]),
         DKSection(@"顶栏", @[
             DKRow(DKKeyTopBarGlass, @"ic_module_outlined_20"),
             DKRow(DKKeyTopBarSelectedStyle, @"ic_magic_outlined_20"),

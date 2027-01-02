@@ -1019,4 +1019,10 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     }
 }
 
+- (NSInteger)motionGroupForSubview:(UIView *)view {
+    if (view == _avatarButton) return 4;
+    if (view == _publishInfoLabel) return 6;
+    if (view == _nameButton || view == _captionButton || view == _followButton || view == _musicButton) return 5;
+    return NSNotFound;
+}
 @end

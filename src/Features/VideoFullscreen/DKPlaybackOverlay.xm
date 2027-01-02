@@ -1,5 +1,6 @@
 // 视频全屏与玻璃底栏共用的清屏视口、工具条背景让位。
 #import "DKPlaybackOverlay.h"
+#import "DKPlaybackSession.h"
 #import "DKVideoFullscreen.h"
 #import "DKGlassTabBar.h"
 #import "DKGlassGuard.h"
@@ -90,6 +91,7 @@ void DKPlaybackOverlayLayoutProgress(UIView *container) {
 
 static void DKSpeedSyncBackdrop(AFDFastSpeedView *view) {
     [gDKSpeedViews addObject:view];
+    DKPBUpdateSpeedView(view);
     BOOL active = DKPlaybackOverlayActive();
     // 三个具名槽位只含原生背景，文字、箭头与手势视图保留。
     for (UIView *background in @[ view.bottomBlackView ?: NSNull.null,

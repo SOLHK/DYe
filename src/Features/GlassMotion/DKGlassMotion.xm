@@ -1,0 +1,333 @@
+#import "DKGlassMotion.h"
+#import "DKGlassMotionMath.h"
+#import "DKSettings.h"
+#import "DKViewAdjust.h"
+#import "DKGlassGuard.h"
+#import "DKGlassTabBar.h"
+#import "DKTopBarGlass.h"
+#import "DKInstagramStyle.h"
+#import "DKInstagramAuthorView.h"
+#import "DKInstagramPlayerControlsView.h"
+#import "DKInfoAppearance.h"
+#import "DKRefreshRateCoordinator.h"
+#import "DKContentFilter.h"
+#import "DKPlaybackSession.h"
+#import "DKDiagnosticRecorder.h"
+#import <CoreMotion/CoreMotion.h>
+
+NSString *const DKGlassMotionSettingsKey = @"DYKillerGlassMotion.settings";
+static NSString *const kEnabled = @"DYKillerGlassMotion.enabled";
+static NSString *const kMode = @"DYKillerGlassMotion.mode";
+static NSString *const kSensitivity = @"DYKillerGlassMotion.sensitivity";
+static NSString *const kOffset = @"DYKillerGlassMotion.offset";
+static NSString *const kAngle = @"DYKillerGlassMotion.angleTenths";
+static NSString *const kResponse = @"DYKillerGlassMotion.response";
+static NSString *const kIgnoreTouches = @"DYKillerGlassMotion.ignoreTouches";
+static NSString *const kAllowLowPower = @"DYKillerGlassMotion.allowLowPower";
+
+static NSArray<NSString *> *DKPoseNames(void) {
+    return @[@"顶部导航栏", @"底部导航栏", @"拍摄圆键", @"右侧互动控件", @"作者头像",
+             @"昵称与文案", @"发布时间与地区", @"视频进度条", @"相关搜索及底部栏目", @"其他玻璃控件"];
+}
+
+static NSString *DKPoseExcluded(NSUInteger index) {
+    return [NSString stringWithFormat:@"DYKillerGlassMotion.excluded.%lu", (unsigned long)index];
+}
+
+static NSArray<DKSettingsValue *> *DKPoseValues(void) {
+    NSMutableArray *values = [@[
+        [DKSettingsValue boolWithKey:kEnabled], [DKSettingsValue integerWithKey:kMode minimum:0 maximum:1],
+        [DKSettingsValue integerWithKey:kSensitivity minimum:20 maximum:200],
+        [DKSettingsValue integerWithKey:kOffset minimum:0 maximum:10],
+        [DKSettingsValue integerWithKey:kAngle minimum:0 maximum:20],
+        [DKSettingsValue integerWithKey:kResponse minimum:3 maximum:24],
+        [DKSettingsValue boolWithKey:kIgnoreTouches], [DKSettingsValue boolWithKey:kAllowLowPower],
+    ] mutableCopy];
+    for (NSUInteger i = 0; i < DKPoseNames().count; i++) [values addObject:[DKSettingsValue boolWithKey:DKPoseExcluded(i)]];
+    return values;
+}
+
+@interface DKGlassMotion : NSObject
+@property(nonatomic, weak) UIViewController *leaf, *hud;
+@property(nonatomic, strong) CMMotionManager *motion;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic, strong) NSHashTable<UIView *> *targets;
+@property(nonatomic) BOOL playing, touching, calibrated, frozen, enabled, pausesForTouch;
+@property(nonatomic) NSUInteger generation;
+@property(nonatomic) UIInterfaceOrientation orientation;
+@property(nonatomic) CMAcceleration neutral;
+@property(nonatomic) DKPose position, target;
+@property(nonatomic) double offset, angle, gain, response, previous;
+@property(nonatomic, copy) NSString *status;
+- (void)reconcile;
+- (void)stop:(NSString *)reason;
+- (void)collect;
+@end
+
+static DKGlassMotion *gMotion;
+
+@implementation DKGlassMotion
+
+- (void)stop:(NSString *)reason {
+    _generation++;
+    BOOL running = _motion.deviceMotionActive;
+    [_motion stopDeviceMotionUpdates];
+    [_link invalidate];
+    _link = nil;
+    for (UIView *view in _targets) DKAdjustSetPose(view, CGAffineTransformIdentity);
+    [_targets removeAllObjects];
+    _position = _target = (DKPose){0, 0};
+    _previous = 0;
+    _calibrated = _frozen = NO;
+    _status = reason;
+    if (running) DKDiagnosticRecordVideoEvent(@"glass_motion_stop", nil, @{@"reason":reason});
+}
+
+static BOOL DKPoseHasAvatar(UIView *row) {
+    if (DKFilterIsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
+    for (UIView *v in row.subviews) if (DKPoseHasAvatar(v)) return YES;
+    return NO;
+}
+
+- (void)addView:(UIView *)v group:(NSUInteger)group {
+    if (!v || v.window != _hud.viewIfLoaded.window || group == NSNotFound ||
+        [NSUserDefaults.standardUserDefaults boolForKey:DKPoseExcluded(group)]) return;
+    if (!CATransform3DIsAffine(v.layer.transform)) return;
+    for (UIView *p = v.superview; p; p = p.superview) if ([_targets containsObject:p]) return;
+    [_targets addObject:v];
+}
+
+- (void)collectHUD:(UIView *)root depth:(NSUInteger)depth {
+    if (!depth) return;
+    for (UIView *v in root.subviews) {
+        if ([v isKindOfClass:DKInstagramAuthorView.class]) {
+            DKInstagramAuthorView *card = (DKInstagramAuthorView *)v;
+            for (UIView *item in card.subviews) [self addView:item group:[card motionGroupForSubview:item]];
+        } else if ([v isKindOfClass:DKInstagramPlayerControlsView.class]) {
+            DKInstagramPlayerControlsView *controls = (DKInstagramPlayerControlsView *)v;
+            [self addView:controls.playButton group:9];
+            [self addView:controls.muteButton group:9];
+        } else if (DKFilterIsClass(v, @"AWEDPlayerProgressContainerView")) {
+            [self addView:v group:7];
+        } else if (DKFilterIsClass(v, @"AFDRoundRectangleBoxView") || DKFilterIsClass(v, @"AWELandscapeFeedEntryView")) {
+            [self addView:v group:9];
+        } else if (!DKFilterIsClass(v, @"AWEElementStackView") && ![v isKindOfClass:UIVisualEffectView.class]) {
+            [self collectHUD:v depth:depth - 1];
+        }
+    }
+}
+
+- (void)collect {
+    NSHashTable<UIView *> *previous = _targets;
+    _targets = [NSHashTable weakObjectsHashTable];
+    UIWindow *window = _hud.viewIfLoaded.window;
+    UIView *top = DKInstagramTopBarContainerCurrent();
+    [self addView:top.window == window ? top : DKTopBarGlassForWindow(window) group:0];
+    UIView *dock = DKInstagramDockViewCurrent();
+    [self addView:dock.window == window ? dock : DKGlassBarHostCurrent() group:1];
+    [self addView:DKGlassPlusKeyCurrent() group:2];
+    UIView *right = DKFilterObject(_hud, @selector(rightContainerView));
+    UIView *left = DKFilterObject(_hud, @selector(leftContainerView));
+    for (UIView *v in right.subviews) [self addView:v group:DKPoseHasAvatar(v) ? 4 : 3];
+    for (UIView *v in left.subviews) {
+        id element = DKInfoRowElement(v);
+        if (element) [self addView:v group:DKFilterIsClass(element, @"AWEPlayInteractionTimestampElement") ? 6 : 5];
+    }
+    [self addView:DKFilterObject(_hud, @selector(bottomContainerView)) group:8];
+    [self collectHUD:_hud.viewIfLoaded depth:5];
+    for (UIView *v in previous) if (![_targets containsObject:v]) DKAdjustSetPose(v, CGAffineTransformIdentity);
+}
+
+- (void)tick:(CADisplayLink *)link {
+    double dt = _previous > 0 ? link.timestamp - _previous : link.targetTimestamp - link.timestamp;
+    _previous = link.timestamp;
+    _position = DKPoseStep(_position, _target, dt, _response);
+    // Orthographic projection of a small tilt, plus a bounded in-plane roll.
+    CGAffineTransform t = CGAffineTransformMakeRotation(_angle * _position.x);
+    t = CGAffineTransformScale(t, cos(_angle * _position.x), cos(_angle * _position.y));
+    t.tx = _position.x * _offset;
+    t.ty = _position.y * _offset;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (UIView *v in _targets) {
+        if (v.window == _hud.viewIfLoaded.window && !v.hidden && v.alpha > 0.01)
+            DKAdjustSetPose(v, t);
+    }
+    [CATransaction commit];
+    if (_position.x == _target.x && _position.y == _target.y) {
+        link.paused = YES;
+        _previous = 0;
+    }
+}
+
+- (void)sample:(CMDeviceMotion *)motion {
+    UIWindow *window = _hud.viewIfLoaded.window;
+    if (!window || !_leaf.viewIfLoaded.window || window.windowScene.activationState != UISceneActivationStateForegroundActive) {
+        [self stop:@"离开播放页"];
+        return;
+    }
+    UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+    if ([_hud respondsToSelector:@selector(isDisplaying)] && !DKFilterBool(_hud, @selector(isDisplaying))) {
+        [self stop:@"视频已不可见"];
+        return;
+    }
+    if (!_calibrated || _orientation != orientation) {
+        if (_calibrated) [self collect];
+        _orientation = orientation;
+        _neutral = motion.gravity;
+        _calibrated = YES;
+        _target = (DKPose){0, 0};
+        if (_link) _link.paused = NO;
+        return;
+    }
+    if (_frozen) return;
+    // Gravity projected into the interface plane, relative to the user's resting posture.
+    double x = motion.gravity.x - _neutral.x;
+    double y = _neutral.y - motion.gravity.y;
+    if (orientation == UIInterfaceOrientationLandscapeLeft) { double tmp = x; x = -y; y = tmp; }
+    else if (orientation == UIInterfaceOrientationLandscapeRight) { double tmp = x; x = y; y = -tmp; }
+    else if (orientation == UIInterfaceOrientationPortraitUpsideDown) { x = -x; y = -y; }
+    DKPose target = DKPoseTarget(x, y, _gain);
+    if (hypot(target.x - _target.x, target.y - _target.y) < 0.008 && _link) return;
+    _target = target;
+    if (!_link) {
+        _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+        DKRefreshRateConfigureDisplayLink(_link, DKRefreshRateClientUIOverride, window.screen);
+        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    _link.paused = NO;
+}
+
+- (void)reconcile {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if (!_enabled || !DKGlassOSAvailable()) { [self stop:@"关闭或系统不支持"]; return; }
+    if (UIAccessibilityIsReduceMotionEnabled()) { [self stop:@"减少动态效果"]; return; }
+    if (NSProcessInfo.processInfo.lowPowerModeEnabled && ![prefs boolForKey:kAllowLowPower]) { [self stop:@"低功耗模式"]; return; }
+    if (_playing && ![prefs integerForKey:kMode]) { [self stop:@"仅暂停时启用"]; return; }
+    if (!_hud.viewIfLoaded.window || !_leaf.viewIfLoaded.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        DKPBSelectedLeaf(nil) != _leaf) { [self stop:@"无可见播放页"]; return; }
+    if (!_offset && !_angle) { [self stop:@"位移和倾斜均为零"]; return; }
+    if (_motion.deviceMotionActive) return;
+    [self collect];
+    if (!_targets.count) { [self stop:@"没有参与控件"]; return; }
+    if (!_motion) _motion = [CMMotionManager new];
+    if (!_motion.deviceMotionAvailable) { [self stop:@"设备姿态不可用"]; return; }
+    _motion.deviceMotionUpdateInterval = 1.0 / 30;
+    NSUInteger token = ++_generation;
+    _status = @"采样中";
+    _frozen = _touching && _pausesForTouch;
+    __weak DKGlassMotion *weak = self;
+    [_motion startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMDeviceMotion *data, NSError *error) {
+        DKGlassMotion *live = weak;
+        if (!live || token != live.generation) return;
+        if (error || !data) { [live stop:@"系统停止提供姿态"]; return; }
+        [live sample:data];
+    }];
+    DKDiagnosticRecordVideoEvent(@"glass_motion_start", nil, @{@"targets":@(_targets.count), @"playing":@(_playing)});
+}
+@end
+
+static NSInteger DKPoseRead(NSString *key, NSInteger fallback, NSInteger lo, NSInteger hi) {
+    NSNumber *n = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    return n ? MIN(hi, MAX(lo, n.integerValue)) : fallback;
+}
+
+void DKGlassMotionReload(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if (!gMotion) gMotion = [DKGlassMotion new];
+    [gMotion stop:@"配置变化"];
+    gMotion.enabled = [prefs boolForKey:kEnabled];
+    gMotion.pausesForTouch = ![prefs boolForKey:kIgnoreTouches];
+    gMotion.gain = DKPoseRead(kSensitivity, 90, 20, 200) / 30.0;
+    gMotion.offset = DKPoseRead(kOffset, 4, 0, 10);
+    gMotion.angle = DKPoseRead(kAngle, 6, 0, 20) * M_PI / 1800.0;
+    gMotion.response = DKPoseRead(kResponse, 10, 3, 24);
+    [gMotion reconcile];
+}
+
+void DKGlassMotionPage(UIViewController *leaf, UIViewController *hud, BOOL playing) {
+    if (!gMotion) DKGlassMotionReload();
+    if (leaf != gMotion.leaf || hud != gMotion.hud) {
+        if (gMotion.enabled) [gMotion stop:@"切换作品"];
+        gMotion.leaf = leaf;
+        gMotion.hud = hud;
+    }
+    gMotion.playing = playing;
+    if (gMotion.enabled) [gMotion reconcile];
+}
+
+void DKGlassMotionPlaying(UIViewController *leaf, BOOL playing) {
+    if (leaf != gMotion.leaf || gMotion.playing == playing) return;
+    gMotion.playing = playing;
+    if (gMotion.enabled) [gMotion reconcile];
+}
+
+void DKGlassMotionPageHidden(UIViewController *leaf) {
+    if (leaf != gMotion.leaf) return;
+    [gMotion stop:@"页面隐藏"];
+    gMotion.leaf = gMotion.hud = nil;
+    gMotion.touching = NO;
+}
+
+void DKGlassMotionTouch(UIWindow *window, BOOL down) {
+    if (!gMotion.enabled || window != gMotion.hud.viewIfLoaded.window || !gMotion.pausesForTouch) return;
+    gMotion.touching = down;
+    gMotion.frozen = down;
+    if (down) { gMotion.link.paused = YES; gMotion.previous = 0; }
+    else if (gMotion.motion.deviceMotionActive) {
+        [gMotion collect];
+        gMotion.link.paused = NO;
+    }
+}
+
+NSString *DKGlassMotionDiagnostics(void) {
+    return [NSString stringWithFormat:@"液态玻璃重力感应=%@ 参与控件=%lu 触摸冻结=%d 刷新=%d",
+        gMotion.status ?: @"关闭", (unsigned long)gMotion.targets.count, gMotion.frozen, gMotion.link && !gMotion.link.paused];
+}
+
+static void DKPoseSettings(UIViewController *vc) {
+    dispatch_block_t apply = ^{ DKGlassMotionReload(); };
+    void (^slider)(NSInteger) = ^(NSInteger value) { DKGlassMotionReload(); };
+    NSMutableArray *controls = [NSMutableArray array];
+    [DKPoseNames() enumerateObjectsUsingBlock:^(NSString *title, NSUInteger i, BOOL *stop) {
+        [controls addObject:DKSettingsOnChange(DKMakeInvertedSwitch(DKPoseExcluded(i), title, nil), apply)];
+    }];
+    DKSettingsPushNotedSections(vc, @"液态玻璃重力感应",
+        @"使用设备姿态轻微移动播放页控件，视频画面保持固定。系统开启减少动态效果时停用。其他玻璃控件包括播放、静音和全屏入口。",
+        @[DKSettingsMakeSection(@"感应", nil, @[
+            DKSettingsOnChange(DKMakeSwitch(kEnabled, @"液态玻璃重力感应", @"开启后以当前握持角度为基准。"), apply),
+            DKSettingsOnChange(DKMakeChoice(kMode, @"生效模式", @[@"仅视频暂停时启用", @"播放及暂停时均启用"]), apply),
+            DKSettingsOnChange(DKMakeInvertedSwitch(kIgnoreTouches, @"触摸时暂停感应", nil), apply),
+            DKSettingsOnChange(DKMakeInvertedSwitch(kAllowLowPower, @"低功耗模式自动停用", nil), apply)]),
+          DKSettingsMakeSection(@"幅度与响应", nil, @[
+            DKMakeUnitSlider(kSensitivity, @"感应灵敏度", nil, 20, 200, 90, @"%", slider),
+            DKMakeUnitSlider(kOffset, @"最大偏移幅度", nil, 0, 10, 4, @" pt", slider),
+            DKMakeUnitSlider(kAngle, @"最大倾斜幅度", @"每格 0.1 度", 0, 20, 6, @" ×0.1°", slider),
+            DKMakeUnitSlider(kResponse, @"回弹速度", @"数值越高，响应越快。", 3, 24, 10, @"", slider)]),
+          DKSettingsMakeSection(@"参与控件", nil, controls)]);
+}
+
+%ctor {
+    DKSettingsRegister(DKGlassMotionSettingsKey, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeAction(DKGlassMotionSettingsKey, @"液态玻璃重力感应",
+            [NSUserDefaults.standardUserDefaults boolForKey:kEnabled] ? @"开启" : @"关闭",
+            ^(AWESettingItemModel *row, UIViewController *vc) { DKPoseSettings(vc); });
+        DKSettingsWithInfo(item, [@"生效模式、感应灵敏度、最大偏移幅度、最大倾斜幅度、回弹速度、触摸时暂停感应、低功耗模式自动停用、"
+                                  stringByAppendingString:[DKPoseNames() componentsJoinedByString:@"、"]]);
+        DKSettingsWithValues(item, DKPoseValues(), ^NSString *(NSArray *values, BOOL brief) {
+            return [values.firstObject isEqual:@YES] ? @"开启" : @"关闭";
+        });
+        return DKSettingsOnChange(item, ^{ DKGlassMotionReload(); });
+    });
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSString *name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification,
+         UIApplicationDidBecomeActiveNotification, NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+        [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if (!gMotion.enabled) return;
+            if ([name isEqual:UIApplicationWillResignActiveNotification] || [name isEqual:UIApplicationDidEnterBackgroundNotification]) {
+                gMotion.touching = NO;
+                [gMotion stop:@"非前台"];
+            } else [gMotion reconcile];
+        }];
+    }
+}

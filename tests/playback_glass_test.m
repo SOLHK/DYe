@@ -2837,6 +2837,23 @@ static void runSearchPlaybackGeometryTests(void) {
 }
 
 static void runTests(UIViewController *host) {
+    UIView *motionSurface = [[UIView alloc] initWithFrame:CGRectMake(0,0,360,260)];
+    UIButton *motionButton = [[UIButton alloc] initWithFrame:CGRectMake(100,110,64,44)];
+    [motionSurface addSubview:motionButton];
+    motionButton.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    CGAffineTransform motionBase = motionButton.transform;
+    DKAdjustSetDockTranslation(motionButton, -12);
+    CGAffineTransform gravityPose = CGAffineTransformMakeRotation(0.012);
+    gravityPose.tx = 8; gravityPose.ty = 3;
+    for (NSInteger frame = 0; frame < 120; frame++) DKAdjustSetPose(motionButton, gravityPose);
+    expect(near(motionButton.transform.tx, 8) && near(motionButton.transform.ty, -9) && near(DKAdjustDockTranslation(motionButton), -12),
+           @"gravity and Dock translations stay independent without drift");
+    CGPoint posePoint = [motionButton convertPoint:CGPointMake(62,20) toView:motionSurface];
+    expect([motionSurface hitTest:posePoint withEvent:nil] == motionButton, @"gravity moves actual hit region");
+    DKAdjustSetDockTranslation(motionButton, 0);
+    expect(near(motionButton.transform.tx, 8) && near(motionButton.transform.ty, 3), @"Dock release retains posture");
+    DKAdjustSetPose(motionButton, CGAffineTransformIdentity);
+    expect(CGAffineTransformEqualToTransform(motionButton.transform,motionBase), @"motion teardown restores host transform");
     runSearchPlaybackGeometryTests();
     runPadSearchGlassTests(host);
     runVideoAIEntranceTests(host);

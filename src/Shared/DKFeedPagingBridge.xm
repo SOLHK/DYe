@@ -5,6 +5,7 @@
 //
 
 #import "DKFeedPagingBridge.h"
+#import "DKSmartPlayback.h"
 #import "DKContentFilter.h"
 #import "DKSmartClean.h"
 #import "DKVideoFeedTable.h"
@@ -304,7 +305,7 @@ void DKFeedPagingScheduleExecution(DKFeedPagingTicket *ticket,
     dispatch_block_t run = ^{
         UIViewController *vc = weakVC;
         NSString *blockReason = nil;
-        if (!vc || DKFeedPagingHasBlockingUI(vc, &blockReason)) {
+        if (!vc || DKPBBlocksPaging(snapshot.awemeID) || DKFeedPagingHasBlockingUI(vc, &blockReason)) {
             BOOL cancelledActive = [[DKFeedPagingArbiter shared] cancelTicketIfMatching:snapshot
                                                                                  reason:DKFeedPagingStopReasonGuardBlocked
                                                                   resetConsecutiveSkips:NO];

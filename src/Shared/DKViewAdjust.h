@@ -53,6 +53,8 @@ BOOL DKAdjustIsRowRemoved(UIView *view);
 /// delta 叠加在宿主当前 transform 之后；delta 为单位矩阵时还原宿主值。
 void DKAdjustTransform(UIView *view, CGAffineTransform delta);
 
+/// 姿态独立于宿主、外观和 Dock。传单位矩阵仅清除姿态。
+void DKAdjustSetPose(UIView *view, CGAffineTransform pose);
 /// 在原生与外观 transform 之后，沿父视图的 Y 轴平移。0 清除 Dock 位移。
 void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY);
 

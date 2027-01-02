@@ -12,6 +12,7 @@
 //
 
 #import "DKInstagramPlayerControls.h"
+#import "DKSmartPlayback.h"
 #import "DKInstagramPlayerControlsView.h"
 #import "DKInstagramStyle.h"
 #import "DKPlayerMutePolicy.h"
@@ -647,6 +648,7 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
         overlay.onTapPlay = ^{
             UIViewController *vc = weakVC;
             if (!vc) return;
+            DKPBUserPlay(vc);
             if (DKInsResumeRealPlayer(vc)) {
                 objc_setAssociatedObject(vc, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 DKInsSyncControlsForInteraction(vc, nil, YES, NO, YES);

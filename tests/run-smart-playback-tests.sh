@@ -7,6 +7,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 build_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dye-smart-playback-tests"
 mkdir -p "$build_dir"
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/playback_timing_test.c -lm -o "$build_dir/playback-timing"
+"$build_dir/playback-timing"
 xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror \
     -I src/Features/SmartPlayback -I src/Shared -I src/Settings \
     tests/smart_playback_test.m \

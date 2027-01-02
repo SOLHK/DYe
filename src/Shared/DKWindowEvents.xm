@@ -1,5 +1,6 @@
 // 统一分发当前窗口的触摸。保留 UIKit 的事件、命中视图和手势优先级。
 #import "DKGlassTabBar.h"
+#import "DKGlassMotion.h"
 #import "DKInstagramStyle.h"
 #import "DKInteractionAnimations.h"
 #import "DKProfileSwipeWorks.h"
@@ -26,6 +27,7 @@
     }
     BOOL trackIdle = (began || finished) && DKSmartCleanEnabled() && DKSmartCleanTracksWindow(self);
     if (trackIdle && active) DKSmartCleanWindowSetTouching(self, YES);
+    if (began) DKGlassMotionTouch(self, YES);
     if (tap) DKInstagramRecordTap(self, tap);
     if (began) DKVideoSwitchSpeedObserveWindowEvent(self, touches, NO);
 
@@ -35,6 +37,7 @@
         %orig;
     } @finally {
         if (suppress) DKTabBarHapticEndScope();
+        if (finished && !active) DKGlassMotionTouch(self, NO);
         if (trackIdle && !active) DKSmartCleanWindowSetTouching(self, NO);
     }
     // 点按、暂停、点赞及原生滚动回调完成后，才允许结束翻页接管与判定主页入口。

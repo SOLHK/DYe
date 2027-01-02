@@ -41,6 +41,13 @@ static const CGFloat kDKTopBarGlassCircleHitOutset = 4.0;
 static const CGFloat kDKTopBarGlassRefreshTipPadding = 16.0;
 
 static NSHashTable<AWEFeedTopBarContainer *> *gDKTopBarGlassContainers;
+
+UIView *DKTopBarGlassForWindow(UIWindow *window) {
+    if (!DKTopBarGlassEnabled()) return nil;
+    for (UIView *v in gDKTopBarGlassContainers)
+        if (v.window == window && !v.hidden && v.alpha > 0.01 && CGRectIntersectsRect([v convertRect:v.bounds toView:window], window.bounds)) return v;
+    return nil;
+}
 static NSHashTable<UIWindowScene *> *gDKTopBarObservedScenes;
 
 static void DKTopBarGlassObserveScene(UIView *refView) {

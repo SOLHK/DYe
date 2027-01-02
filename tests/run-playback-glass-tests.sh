@@ -92,6 +92,40 @@ PY
 state=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ident=sys.argv[1]; print(next(d["state"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["udid"]==ident))' "$device")
 if [[ "$state" != "Booted" ]]; then xcrun simctl boot "$device"; fi
 xcrun simctl bootstatus "$device" -b
+# Use a separate bundle for the synthetic player: these mock class names must not
+# leak into the glass layout runner. Both exercise the shipping code via Logos.
+session_app="$build_dir/DyePlaybackTests.app"
+mkdir -p "$session_app"
+sed -e 's/DyeLayoutTests/DyePlaybackTests/g' -e 's/dev.dye.layout-tests/dev.dye.playback-tests/g' \
+    "$app/Info.plist" > "$session_app/Info.plist"
+session_hooks=()
+for source in DKSmartPlaybackHooks DKNativePressSpeed DKForegroundPause; do
+    perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+        "src/Features/SmartPlayback/$source.xm" > "$build_dir/$source.mm"
+    session_hooks+=("$build_dir/$source.mm")
+done
+xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation "-DDK_VERSION=@\"$version\"" \
+    "${includes[@]}" tests/playback_session_test.m "${session_hooks[@]}" \
+    src/Features/SmartPlayback/DKSmartPlaybackPolicy.m src/Features/SmartPlayback/DKPlaybackSession.m \
+    src/Features/ContentFilter/DKContentFilterRuntime.m src/Shared/DKFeedPagingArbiter.m \
+    src/Settings/DKSettingsValue.m src/Shared/DKColorHex.m src/Shared/DKSVGImage.m \
+    -framework UIKit -framework Foundation -framework CoreFoundation -framework QuartzCore \
+    -framework CoreGraphics -framework AVFAudio -framework ImageIO -lc++ -o "$session_app/DyePlaybackTests"
+codesign --force --sign - "$session_app"
+xcrun simctl install "$device" "$session_app"
+session_data=$(xcrun simctl get_app_container "$device" dev.dye.playback-tests data)
+rm -f "$session_data/Documents/result.txt"
+xcrun simctl launch "$device" dev.dye.playback-tests
+for attempt in {1..60}; do
+    if [[ -f "$session_data/Documents/result.txt" ]]; then break; fi
+    sleep 1
+done
+cp "$session_data/Documents/result.txt" "$results/playback-session.txt"
+cat "$results/playback-session.txt"
+xcrun simctl terminate "$device" dev.dye.playback-tests
+grep -qx PASSED "$results/playback-session.txt"
+
 xcrun simctl install "$device" "$app"
 xcrun simctl terminate "$device" dev.dye.layout-tests 2>/dev/null || true
 container=$(xcrun simctl get_app_container "$device" dev.dye.layout-tests data)

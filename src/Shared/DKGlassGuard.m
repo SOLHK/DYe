@@ -10,6 +10,8 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         set = [NSSet setWithObjects:
+               @"DYKillerGlassMotion.settings",
+               @"DYKillerGlassMotion.enabled",
                DKKeyCommentGlass,
                DKKeyCommentGlassClear,
                DKKeySharePanelGlass,
